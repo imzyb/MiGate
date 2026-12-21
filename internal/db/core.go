@@ -54,11 +54,11 @@ var fullOutboundProtocols = map[string]bool{
 	"socks5": true,
 	"http":   true,
 	"https":  true,
+	"vless":  true,
+	"trojan": true,
 }
 
 var basicOutboundProtocols = map[string]bool{
-	"vless":       true,
-	"trojan":      true,
 	"shadowsocks": true,
 	"hysteria2":   true,
 	"tuic":        true,
@@ -206,6 +206,33 @@ func ValidateOutboundProfile(outbound Outbound) error {
 	case "shadowtls":
 		if strings.TrimSpace(outbound.Password) == "" {
 			return fmt.Errorf("shadowtls outbound requires password")
+		}
+	}
+	return nil
+}
+
+// ValidateOutboundWrite applies the editor and manual import constraints.
+func ValidateOutboundWrite(outbound Outbound) error {
+	if err := ValidateOutboundProfile(outbound); err != nil {
+		return err
+	}
+	return validateOutboundSettings(outbound)
+}
+
+func validateOutboundSettings(outbound Outbound) error {
+	protocol := NormalizeOutboundProtocol(outbound.Protocol)
+	if protocol == "vless" || protocol == "trojan" || protocol == "shadowsocks" {
+		settings := ParseOutboundSettings(outbound.SettingsJSON)
+		network := strings.ToLower(strings.TrimSpace(settings.Network))
+		if network != "" && network != "tcp" && network != "ws" && network != "websocket" && network != "grpc" {
+			return fmt.Errorf("%s outbound does not support network %q", protocol, settings.Network)
+		}
+		security := strings.ToLower(strings.TrimSpace(settings.Security))
+		if security != "" && security != "none" && security != "tls" && security != "reality" {
+			return fmt.Errorf("%s outbound does not support security %q", protocol, settings.Security)
+		}
+		if protocol == "shadowsocks" && network != "" && network != "tcp" {
+			return fmt.Errorf("shadowsocks outbound only supports tcp network")
 		}
 	}
 	return nil

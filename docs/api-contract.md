@@ -6,6 +6,13 @@ MiGate API handlers live in `internal/web`. New endpoints must follow this contr
 
 - Resources use plural names: `/api/inbounds`, `/api/outbounds`, `/api/routing-rules`.
 - Operations use sub-paths: `/api/xray/apply`, `/api/singbox/restart`, `/api/update/check`.
+- Outbound capability and link import flows use `GET /api/outbound-capabilities`,
+  `POST /api/outbounds/import/preview`, and `POST /api/outbounds/import`.
+- Link previews return `nodes` and `skipped` arrays. Skipped links include the
+  validation reason shown in the import dialog.
+- Link imports accept a `links` array and create the selected profiles in one
+  SQLite transaction. The singular `link` field remains supported. Validation
+  errors include a one-based `link_index` in `error.fields`.
 - Status reads are `GET`: `/api/xray/status`, `/api/singbox/status`, `/api/service/status`.
 - Dangerous operations are `POST` and require explicit confirmation fields.
 - Certificate assets use `/api/certificates`; legacy `/api/cert/status` and

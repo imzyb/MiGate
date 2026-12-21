@@ -64,52 +64,84 @@ func (s *Store) ListOutbounds(ctx context.Context) ([]Outbound, error) {
 }
 
 func (s *Store) CreateOutbound(ctx context.Context, params CreateOutboundParams) (Outbound, error) {
-	protocol := NormalizeOutboundProtocol(params.Protocol)
-	if !supportedOutboundProtocols[protocol] {
-		return Outbound{}, fmt.Errorf("unsupported outbound protocol: %s", params.Protocol)
-	}
-	tag := strings.TrimSpace(params.Tag)
-	if tag == "" {
-		return Outbound{}, fmt.Errorf("tag cannot be empty")
-	}
-	remark := strings.TrimSpace(params.Remark)
-	if remark == "" {
-		remark = tag
-	}
-	address := strings.TrimSpace(params.Address)
-	if outboundProtocolNeedsAddress(protocol) && address == "" {
-		return Outbound{}, fmt.Errorf("address cannot be empty")
-	}
-	if outboundProtocolNeedsAddress(protocol) && (params.Port <= 0 || params.Port > 65535) {
-		return Outbound{}, fmt.Errorf("invalid port: %d", params.Port)
-	}
-	supportedCores := OutboundProtocolSupportedCores(protocol)
-	if len(supportedCores) == 0 {
-		return Outbound{}, fmt.Errorf("unsupported outbound protocol: %s", params.Protocol)
-	}
-	if err := ValidateOutboundProfile(Outbound{Protocol: protocol, Address: address, Port: params.Port, Username: params.Username, Password: params.Password}); err != nil {
+	outbounds, err := s.CreateOutbounds(ctx, []CreateOutboundParams{params})
+	if err != nil {
 		return Outbound{}, err
 	}
-	var sort int
-	_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(sort)+1, 0) FROM outbounds`).Scan(&sort)
-	source := normalizeOutboundSource(params.Source)
-	if source == OutboundSourceSubscription {
-		return Outbound{}, fmt.Errorf("source subscription is reserved for subscription materialization")
+	return outbounds[0], nil
+}
+
+// CreateOutbounds creates a group of manual profiles in one transaction. This
+// keeps link imports atomic when one parsed profile fails validation or insert.
+func (s *Store) CreateOutbounds(ctx context.Context, paramsList []CreateOutboundParams) ([]Outbound, error) {
+	if len(paramsList) == 0 {
+		return []Outbound{}, nil
 	}
-	subscriptionID := int64(0)
-	subscriptionIdentity := ""
-	rawLink := ""
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
 	now := time.Now().UTC().Format(time.RFC3339)
-	result, err := s.db.ExecContext(ctx, `INSERT INTO outbounds (tag, remark, protocol, address, port, username, password, enabled, sort, source, subscription_id, subscription_identity, raw_link, settings_json, last_seen_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULLIF(?, 0), ?, ?, ?, ?, ?)`,
-		tag, remark, protocol, address, params.Port, strings.TrimSpace(params.Username), params.Password, sort, source, subscriptionID, subscriptionIdentity, rawLink, strings.TrimSpace(params.SettingsJSON), now, now)
-	if err != nil {
-		return Outbound{}, err
+	outbounds := make([]Outbound, 0, len(paramsList))
+	for _, params := range paramsList {
+		protocol := NormalizeOutboundProtocol(params.Protocol)
+		if !supportedOutboundProtocols[protocol] {
+			return nil, fmt.Errorf("unsupported outbound protocol: %s", params.Protocol)
+		}
+		tag := strings.TrimSpace(params.Tag)
+		if tag == "" {
+			return nil, fmt.Errorf("tag cannot be empty")
+		}
+		remark := strings.TrimSpace(params.Remark)
+		if remark == "" {
+			remark = tag
+		}
+		address := strings.TrimSpace(params.Address)
+		if outboundProtocolNeedsAddress(protocol) && address == "" {
+			return nil, fmt.Errorf("address cannot be empty")
+		}
+		if outboundProtocolNeedsAddress(protocol) && (params.Port <= 0 || params.Port > 65535) {
+			return nil, fmt.Errorf("invalid port: %d", params.Port)
+		}
+		supportedCores := OutboundProtocolSupportedCores(protocol)
+		if len(supportedCores) == 0 {
+			return nil, fmt.Errorf("unsupported outbound protocol: %s", params.Protocol)
+		}
+		candidate := Outbound{Protocol: protocol, Address: address, Port: params.Port, Username: params.Username, Password: params.Password, SettingsJSON: params.SettingsJSON}
+		if err := ValidateOutboundWrite(candidate); err != nil {
+			return nil, err
+		}
+		source := normalizeOutboundSource(params.Source)
+		if source == OutboundSourceSubscription {
+			return nil, fmt.Errorf("source subscription is reserved for subscription materialization")
+		}
+		rawLink := ""
+		if source == OutboundSourceManual {
+			rawLink = strings.TrimSpace(params.RawLink)
+		}
+		var id int64
+		var sort int
+		err := tx.QueryRowContext(ctx, `
+INSERT INTO outbounds (tag, remark, protocol, address, port, username, password, enabled, sort, source, raw_link, settings_json, last_seen_at, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, 1, (SELECT COALESCE(MAX(sort)+1, 0) FROM outbounds), ?, ?, ?, ?, ?)
+RETURNING id, sort`, tag, remark, protocol, address, params.Port, strings.TrimSpace(params.Username), params.Password,
+			source, rawLink, strings.TrimSpace(params.SettingsJSON), now, now).Scan(&id, &sort)
+		if err != nil {
+			return nil, err
+		}
+		outbounds = append(outbounds, Outbound{
+			ID: id, Tag: tag, Remark: remark, Protocol: protocol, Address: address, Port: params.Port,
+			Username: strings.TrimSpace(params.Username), Password: params.Password, SupportedCores: supportedCores,
+			Enabled: true, Sort: sort, Source: source, RawLink: rawLink,
+			SettingsJSON: strings.TrimSpace(params.SettingsJSON), LastSeenAt: now,
+		})
 	}
-	id, err := result.LastInsertId()
-	if err != nil {
-		return Outbound{}, err
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
-	return Outbound{ID: id, Tag: tag, Remark: remark, Protocol: protocol, Address: address, Port: params.Port, Username: strings.TrimSpace(params.Username), Password: params.Password, SupportedCores: supportedCores, Enabled: true, Sort: sort, Source: source, SubscriptionID: subscriptionID, SubscriptionIdentity: subscriptionIdentity, RawLink: rawLink, SettingsJSON: strings.TrimSpace(params.SettingsJSON), LastSeenAt: now}, nil
+	return outbounds, nil
 }
 
 func (s *Store) UpdateOutbound(ctx context.Context, id int64, params UpdateOutboundParams) (Outbound, error) {
@@ -146,15 +178,27 @@ func (s *Store) UpdateOutbound(ctx context.Context, id int64, params UpdateOutbo
 	if len(supportedCores) == 0 {
 		return Outbound{}, fmt.Errorf("unsupported outbound protocol: %s", params.Protocol)
 	}
-	if err := ValidateOutboundProfile(Outbound{Protocol: protocol, Address: address, Port: params.Port, Username: params.Username, Password: params.Password}); err != nil {
+	settingsJSON := strings.TrimSpace(params.SettingsJSON)
+	candidate := Outbound{Protocol: protocol, Address: address, Port: params.Port, Username: params.Username, Password: params.Password, SettingsJSON: settingsJSON}
+	if err := ValidateOutboundProfile(candidate); err != nil {
 		return Outbound{}, err
+	}
+	sameProtocol := protocol == NormalizeOutboundProtocol(current.Protocol)
+	if !sameProtocol || settingsJSON != current.SettingsJSON {
+		if err := validateOutboundSettings(candidate); err != nil {
+			return Outbound{}, err
+		}
+	}
+	rawLink := current.RawLink
+	if !sameProtocol || (settingsJSON == "" && current.SettingsJSON != "") {
+		rawLink = ""
 	}
 	enabled := 0
 	if params.Enabled {
 		enabled = 1
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE outbounds SET tag=?, remark=?, protocol=?, address=?, port=?, username=?, password=?, enabled=?, settings_json=? WHERE id=?`,
-		tag, remark, protocol, address, params.Port, strings.TrimSpace(params.Username), params.Password, enabled, strings.TrimSpace(params.SettingsJSON), id)
+	result, err := s.db.ExecContext(ctx, `UPDATE outbounds SET tag=?, remark=?, protocol=?, address=?, port=?, username=?, password=?, enabled=?, settings_json=?, raw_link=? WHERE id=?`,
+		tag, remark, protocol, address, params.Port, strings.TrimSpace(params.Username), params.Password, enabled, settingsJSON, rawLink, id)
 	if err != nil {
 		return Outbound{}, err
 	}
