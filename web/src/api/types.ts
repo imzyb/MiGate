@@ -139,6 +139,41 @@ export interface Outbound {
   [key: string]: unknown;
 }
 
+export interface OutboundCapability {
+  protocol: string;
+  supported_cores: Array<'xray' | 'sing-box' | string>;
+  support_level: 'builtin' | 'full' | 'basic' | 'none' | string;
+  credential_fields: string[];
+  networks?: string[];
+  securities?: string[];
+  advanced_fields?: string[];
+  import_schemes?: string[];
+  unsupported_reasons?: string[];
+}
+
+export interface ParsedOutboundLink {
+  identity?: string;
+  remark?: string;
+  protocol: string;
+  address: string;
+  port: number;
+  username?: string;
+  password?: string;
+  raw_link?: string;
+  settings_json?: string;
+}
+
+export interface OutboundLinkPreview {
+  nodes: ParsedOutboundLink[];
+  skipped: Array<{ raw: string; reason: string; protocol?: string }>;
+}
+
+export interface OutboundLinkImportResult {
+  outbounds?: Outbound[];
+  outbound?: Outbound;
+  imported: number;
+}
+
 export interface OutboundSubscription {
   id: number;
   remark: string;

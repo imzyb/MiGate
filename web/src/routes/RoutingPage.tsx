@@ -285,9 +285,10 @@ function RoutingModal({ rule, outbounds, inbounds, onClose, onSaved }: { rule: R
               <Field label={text('协议匹配')} help={text('支持按连接协议匹配。')}>
                 <input placeholder="dns, bittorrent" {...form.register('protocol')} />
               </Field>
-              <Field label={text('规则集')} help={text('会保存到规则；部分核心配置生成暂不完整写入 rule_set，请应用前核对生成配置。')}>
-                <input placeholder="geosite-category-ads-all" {...form.register('rule_set')} />
-              </Field>
+              <div className="rounded-md border border-panel-line bg-panel-soft p-3 text-xs leading-5 text-panel-muted">
+                <div className="font-medium text-panel-text">{text('规则集')}</div>
+                <div className="mt-1">{text('规则集暂未接入双核心配置生成。请使用域名、IP 或协议条件，避免保存后与实际运行配置不一致。')}</div>
+              </div>
             </div>
           </details>
           {visibleDiagnostics.length ? <RoutingDiagnosticsPanel items={visibleDiagnostics} text={text} /> : null}

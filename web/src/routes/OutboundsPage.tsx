@@ -5,7 +5,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { getAPIErrorMessage } from '../api/client';
 import { api } from '../api/endpoints';
-import type { Outbound, OutboundSubscription, OutboundSubscriptionPreview, PingResult, ProxyPoolProxy } from '../api/types';
+import type { Outbound, OutboundCapability, OutboundLinkPreview, OutboundSubscription, OutboundSubscriptionPreview, PingResult, ProxyPoolProxy } from '../api/types';
 import { EmptyState, Field, FieldError, LoadingBlock, Modal, SpinnerButton, StatusBadge, toggleButtonClass, useConfirm, useToast } from '../components/ui';
 import { coreLabel, outboundSupportedCores, outboundSupportLevel, outboundSupportLevelLabel } from '../lib/cores';
 import { useI18n } from '../lib/i18n';
@@ -23,6 +23,18 @@ const schema = z.object({
   username: z.string().optional(),
   password: z.string().optional(),
   enabled: z.boolean().default(true),
+  network: z.string().optional(),
+  security: z.string().optional(),
+  sni: z.string().optional(),
+  host: z.string().optional(),
+  path: z.string().optional(),
+  service_name: z.string().optional(),
+  flow: z.string().optional(),
+  fingerprint: z.string().optional(),
+  public_key: z.string().optional(),
+  short_id: z.string().optional(),
+  alpn: z.string().optional(),
+  allow_insecure: z.boolean().optional(),
 });
 type InputValues = z.input<typeof schema>;
 type Values = z.output<typeof schema>;
@@ -47,17 +59,20 @@ export default function OutboundsPage() {
   const { showToast } = useToast();
   const { text } = useI18n();
   const [editing, setEditing] = useState<Outbound | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const [editingSubscription, setEditingSubscription] = useState<OutboundSubscription | null>(null);
   const [poolOpen, setPoolOpen] = useState(false);
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const [latency, setLatency] = useState<Record<number, PingResult>>({});
   const [pingingIds, setPingingIds] = useState<Set<number>>(() => new Set());
   const outbounds = useQuery({ queryKey: ['outbounds'], queryFn: api.outbounds });
+  const outboundCapabilities = useQuery({ queryKey: ['outbound-capabilities'], queryFn: api.outboundCapabilities, staleTime: 10 * 60_000 });
   const subscriptions = useQuery({ queryKey: ['outbound-subscriptions'], queryFn: api.outboundSubscriptions });
   const refresh = () => refreshOutboundDependencies(queryClient);
   const items = outbounds.data || [];
   const subscriptionItems = subscriptions.data || [];
   const subscriptionLookup = useMemo(() => buildSubscriptionLookup(subscriptionItems), [subscriptionItems]);
+  const outboundCapabilityLookup = useMemo(() => new Map((outboundCapabilities.data || []).map((capability) => [capability.protocol, capability])), [outboundCapabilities.data]);
   const defaultItems = items.filter(isFixedDefaultOutbound);
   const customItems = items.filter((item) => !isFixedDefaultOutbound(item));
   const reorderableItems = customItems.filter(isReorderableOutbound);
@@ -188,6 +203,7 @@ export default function OutboundsPage() {
           <div className="flex flex-wrap gap-2">
             <button className="btn secondary" onClick={() => setEditingSubscription(emptySubscription(subscriptions.data || []))}><Rss className="h-4 w-4" /> {text('添加订阅')}</button>
             <button className="btn secondary" onClick={() => setPoolOpen(true)}>{text('导入代理池')}</button>
+            <button className="btn secondary" onClick={() => setImportOpen(true)}>{text('导入节点链接')}</button>
             <button className="btn primary" onClick={() => setEditing({ id: 0, tag: '', protocol: 'socks', enabled: true })}><Plus className="h-4 w-4" /> {text('新增出站')}</button>
             <div className="more-actions">
               <button className="btn secondary" type="button" onClick={() => setMoreActionsOpen((value) => !value)}>{text('更多')}</button>
@@ -224,7 +240,7 @@ export default function OutboundsPage() {
                   <h2 className="truncate text-base font-semibold">{item.tag}</h2>
                   <StatusBadge enabled={item.enabled} />
                   <span className="rounded bg-panel-soft px-2 py-1 text-xs text-panel-muted">{text('默认')}</span>
-                  <CoreBadges item={item} text={text} />
+                  <CoreBadges item={item} capabilities={outboundCapabilityLookup} text={text} />
                 </div>
                 <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-panel-muted">
                   {outboundMetaParts(item, text).map((part) => <span key={part}>{part}</span>)}
@@ -246,7 +262,7 @@ export default function OutboundsPage() {
                   <h2 className="truncate text-base font-semibold">{item.tag}</h2>
                   <OutboundProtocolBadge item={item} />
                   <SourceBadge item={item} subscription={subscriptionLookup.get(item.subscription_id || 0)} text={text} />
-                  <CoreBadges item={item} text={text} />
+                  <CoreBadges item={item} capabilities={outboundCapabilityLookup} text={text} />
                   <StatusBadge enabled={item.enabled} />
                 </div>
                 <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-panel-muted">
@@ -266,7 +282,8 @@ export default function OutboundsPage() {
           </div>
         ))}
       </div>
-      <OutboundModal outbound={editing} sourceSubscription={editing ? subscriptionLookup.get(editing.subscription_id || 0) : undefined} onClose={() => setEditing(null)} onSaved={refresh} />
+      <OutboundModal outbound={editing} capabilities={outboundCapabilities.data || []} sourceSubscription={editing ? subscriptionLookup.get(editing.subscription_id || 0) : undefined} onClose={() => setEditing(null)} onSaved={refresh} />
+      {importOpen ? <OutboundImportModal capabilities={outboundCapabilities.data || []} onClose={() => setImportOpen(false)} onImported={refresh} /> : null}
       <SubscriptionModal subscription={editingSubscription} onClose={() => setEditingSubscription(null)} onSaved={refresh} onNeedsRefresh={refreshSubscriptionAfterEnable} />
       <ProxyPoolModal open={poolOpen} onClose={() => setPoolOpen(false)} onImported={() => { refresh(); setPoolOpen(false); }} />
     </div>
@@ -368,7 +385,7 @@ function SubscriptionModal({ subscription, onClose, onSaved, onNeedsRefresh }: {
   );
 }
 
-function OutboundModal({ outbound, sourceSubscription, onClose, onSaved }: { outbound: Outbound | null; sourceSubscription?: OutboundSubscription; onClose: () => void; onSaved: () => void }) {
+function OutboundModal({ outbound, capabilities, sourceSubscription, onClose, onSaved }: { outbound: Outbound | null; capabilities: OutboundCapability[]; sourceSubscription?: OutboundSubscription; onClose: () => void; onSaved: () => void }) {
   const { showToast } = useToast();
   const { text } = useI18n();
   const form = useForm<InputValues, unknown, Values>({
@@ -379,15 +396,19 @@ function OutboundModal({ outbound, sourceSubscription, onClose, onSaved }: { out
     form.reset(outboundFormValues(outbound));
   }, [form, outbound]);
   const protocol = form.watch('protocol');
+  const network = String(form.watch('network') || 'tcp').toLowerCase();
+  const security = String(form.watch('security') || 'none').toLowerCase();
   const subscriptionManaged = outbound?.source === 'subscription';
   const subscriptionDisabledReason = outbound ? outboundEnableDisabledReason(outbound, sourceSubscription, text) : '';
-  const supportLevel = outboundSupportLevel({ protocol });
-  const supportedCores = outboundSupportedCores({ protocol });
+  const capability = capabilities.find((item) => item.protocol === String(protocol || '').toLowerCase());
+  const supportLevel = (capability?.support_level || outboundSupportLevel({ protocol })) as ReturnType<typeof outboundSupportLevel>;
+  const supportedCores = (capability?.supported_cores || outboundSupportedCores({ protocol })) as ReturnType<typeof outboundSupportedCores>;
   const credentialFields = outboundCredentialFields(protocol);
+  const advanced = capability?.advanced_fields || outboundAdvancedFields(protocol);
   const save = useMutation({
     mutationFn: (values: Values) => {
       const nextValues = subscriptionDisabledReason ? { ...values, enabled: false } : values;
-      const payload = outbound && subscriptionManaged ? subscriptionOutboundUpdatePayload(outbound, nextValues) : outbound ? { ...outbound, ...sanitizeOutboundValues(nextValues) } : sanitizeOutboundValues(nextValues);
+      const payload = outbound && subscriptionManaged ? subscriptionOutboundUpdatePayload(outbound, nextValues) : outboundPayload(outbound, nextValues);
       delete (payload as Partial<Outbound>).supported_cores;
       return outbound?.id ? api.updateOutbound(outbound.id, payload) : api.createOutbound(payload);
     },
@@ -438,6 +459,25 @@ function OutboundModal({ outbound, sourceSubscription, onClose, onSaved }: { out
             {credentialFields.password ? <Field label={text(outboundPasswordLabel(protocol))}><input disabled={subscriptionManaged} type="password" {...form.register('password')} /></Field> : null}
           </>
         ) : null}
+        {advanced.length > 0 && !subscriptionManaged ? (
+          <details className="span-2 rounded-md border border-panel-line bg-panel-soft p-3">
+            <summary className="cursor-pointer text-sm font-medium">{text('传输与 TLS 高级设置')}</summary>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              {advanced.includes('network') ? <Field label={text('传输网络')}><select {...form.register('network')}>{(capability?.networks || ['tcp', 'ws', 'grpc']).map((network) => <option key={network} value={network}>{network === 'ws' ? 'WebSocket' : network.toUpperCase()}</option>)}</select></Field> : null}
+              {advanced.includes('security') ? <Field label={text('安全方式')}><select {...form.register('security')}>{(capability?.securities || ['none', 'tls', 'reality']).map((security) => <option key={security} value={security}>{security.toUpperCase()}</option>)}</select></Field> : null}
+              {advanced.includes('sni') && security !== 'none' ? <Field label={text('SNI')}><input {...form.register('sni')} /></Field> : null}
+              {advanced.includes('host') && network === 'ws' ? <Field label={text('WebSocket Host')}><input {...form.register('host')} /></Field> : null}
+              {advanced.includes('path') && network === 'ws' ? <Field label={text('路径')}><input placeholder="/" {...form.register('path')} /></Field> : null}
+              {advanced.includes('service_name') && network === 'grpc' ? <Field label={text('gRPC Service Name')}><input {...form.register('service_name')} /></Field> : null}
+              {advanced.includes('flow') && protocol === 'vless' ? <Field label={text('Flow')}><input placeholder="xtls-rprx-vision" {...form.register('flow')} /></Field> : null}
+              {advanced.includes('fingerprint') && security !== 'none' ? <Field label={text('TLS 指纹')}><input placeholder="chrome" {...form.register('fingerprint')} /></Field> : null}
+              {advanced.includes('public_key') && security === 'reality' ? <Field label={text('REALITY Public Key')}><input {...form.register('public_key')} /></Field> : null}
+              {advanced.includes('short_id') && security === 'reality' ? <Field label={text('REALITY Short ID')}><input {...form.register('short_id')} /></Field> : null}
+              {advanced.includes('alpn') && security !== 'none' ? <Field label={text('ALPN')}><input placeholder="h2,http/1.1" {...form.register('alpn')} /></Field> : null}
+              {advanced.includes('allow_insecure') && security === 'tls' ? <label className="checkbox-field"><input type="checkbox" {...form.register('allow_insecure')} /> {text('跳过证书校验')}</label> : null}
+            </div>
+          </details>
+        ) : null}
         <label className="checkbox-field" title={subscriptionDisabledReason}><input type="checkbox" disabled={subscriptionDisabledReason !== ''} {...form.register('enabled')} /> {text('已启用')}</label>
       </div>
     </Modal>
@@ -445,6 +485,13 @@ function OutboundModal({ outbound, sourceSubscription, onClose, onSaved }: { out
 }
 
 export function outboundFormValues(outbound: Outbound | null): InputValues {
+  const persistedSettings = parseOutboundSettings(outbound?.settings_json);
+  const settings = {
+    ...parseOutboundLinkSettings(outbound?.raw_link, outbound?.protocol),
+    ...persistedSettings,
+  };
+  const security = outboundSettingString(persistedSettings, 'security') ||
+    (persistedSettings.reality === true ? 'reality' : persistedSettings.tls === true ? 'tls' : outboundSettingString(settings, 'security'));
   return outbound
     ? {
         tag: outbound.tag || '',
@@ -455,6 +502,18 @@ export function outboundFormValues(outbound: Outbound | null): InputValues {
         username: outbound.username || '',
         password: outbound.password || '',
         enabled: outbound.enabled ?? true,
+        network: normalizeOutboundNetwork(outboundSettingString(settings, 'network')),
+        security: normalizeOutboundSecurity(security),
+        sni: outboundSettingString(settings, 'sni'),
+        host: outboundSettingString(settings, 'host'),
+        path: outboundSettingString(settings, 'path'),
+        service_name: outboundSettingString(settings, 'service_name'),
+        flow: outboundSettingString(settings, 'flow'),
+        fingerprint: outboundSettingString(settings, 'fp'),
+        public_key: outboundSettingString(settings, 'pbk'),
+        short_id: outboundSettingString(settings, 'sid'),
+        alpn: Array.isArray(settings.alpn) ? settings.alpn.filter((item): item is string => typeof item === 'string').join(',') : outboundSettingString(settings, 'alpn'),
+        allow_insecure: settings.allow_insecure === true,
       }
     : {
         tag: '',
@@ -465,7 +524,126 @@ export function outboundFormValues(outbound: Outbound | null): InputValues {
         username: '',
         password: '',
         enabled: true,
+        network: 'tcp',
+        security: 'none',
+        sni: '',
+        host: '',
+        path: '',
+        service_name: '',
+        flow: '',
+        fingerprint: '',
+        public_key: '',
+        short_id: '',
+        alpn: '',
+        allow_insecure: false,
       };
+}
+
+function parseOutboundSettings(raw?: string): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+}
+
+function parseOutboundLinkSettings(raw: string | undefined, protocol?: string): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== (protocol || '').toLowerCase() + ':') return {};
+    const query = parsed.searchParams;
+    const first = (...keys: string[]) => keys.map((key) => query.get(key)?.trim()).find(Boolean) || '';
+    const truthy = (value: string) => ['1', 'true', 'yes', 'on'].includes(value.toLowerCase());
+    const tls = first('tls').toLowerCase();
+    const security = first('security').toLowerCase() || (truthy(tls) ? 'tls' : tls);
+    return {
+      network: first('type', 'network'),
+      security,
+      sni: first('sni', 'servername', 'serverName', 'peer'),
+      host: first('host'),
+      path: first('path'),
+      service_name: first('serviceName', 'service_name'),
+      flow: first('flow'),
+      fp: first('fp', 'fingerprint'),
+      pbk: first('pbk', 'publicKey'),
+      sid: first('sid', 'shortId'),
+      alpn: first('alpn').split(/[,| ]+/).filter(Boolean),
+      allow_insecure: truthy(first('allowInsecure', 'allow_insecure', 'skip-cert-verify')),
+    };
+  } catch {
+    return {};
+  }
+}
+
+function outboundSettingString(settings: Record<string, unknown>, key: string): string {
+  return typeof settings[key] === 'string' ? settings[key] as string : '';
+}
+
+function normalizeOutboundNetwork(value: string): string {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'websocket') return 'ws';
+  return ['tcp', 'ws', 'grpc'].includes(normalized) ? normalized : 'tcp';
+}
+
+function normalizeOutboundSecurity(value: string): string {
+  const normalized = value.trim().toLowerCase();
+  return ['none', 'tls', 'reality'].includes(normalized) ? normalized : 'none';
+}
+
+export function outboundSettingsJSON(outbound: Outbound | null, values: Values): string {
+  const { protocol } = values;
+  const previousJSON = outbound?.protocol === protocol ? outbound.settings_json : undefined;
+  if (protocol !== 'vless' && protocol !== 'trojan') return previousJSON || '';
+
+  const network = normalizeOutboundNetwork(values.network || '');
+  const security = normalizeOutboundSecurity(values.security || '');
+  const tls = security !== 'none';
+  return JSON.stringify({
+    ...parseOutboundSettings(previousJSON),
+    network,
+    security,
+    tls: security === 'tls',
+    reality: security === 'reality',
+    sni: tls ? values.sni?.trim() || '' : '',
+    host: network === 'ws' ? values.host?.trim() || '' : '',
+    path: network === 'ws' ? values.path?.trim() || '' : '',
+    service_name: network === 'grpc' ? values.service_name?.trim() || '' : '',
+    flow: protocol === 'vless' ? values.flow?.trim() || '' : '',
+    fp: tls ? values.fingerprint?.trim() || '' : '',
+    pbk: security === 'reality' ? values.public_key?.trim() || '' : '',
+    sid: security === 'reality' ? values.short_id?.trim() || '' : '',
+    alpn: tls ? (values.alpn || '').split(',').map((item) => item.trim()).filter(Boolean) : [],
+    allow_insecure: security === 'tls' && values.allow_insecure === true,
+  });
+}
+
+export function outboundAdvancedFields(protocol: string | undefined): string[] {
+  switch (String(protocol || '').toLowerCase()) {
+    case 'vless':
+      return ['network', 'security', 'sni', 'host', 'path', 'service_name', 'flow', 'fingerprint', 'public_key', 'short_id', 'alpn', 'allow_insecure'];
+    case 'trojan':
+      return ['network', 'security', 'sni', 'host', 'path', 'service_name', 'fingerprint', 'public_key', 'short_id', 'alpn', 'allow_insecure'];
+    default:
+      return [];
+  }
+}
+
+function outboundPayload(outbound: Outbound | null, values: Values): Record<string, unknown> {
+  const sanitized = sanitizeOutboundValues(values);
+  const apiValues = {
+    tag: sanitized.tag,
+    remark: sanitized.remark,
+    protocol: sanitized.protocol,
+    address: sanitized.address,
+    port: sanitized.port,
+    username: sanitized.username,
+    password: sanitized.password,
+    enabled: sanitized.enabled,
+  };
+  return { ...apiValues, settings_json: outboundSettingsJSON(outbound, sanitized) };
 }
 
 export function emptySubscription(subscriptions: OutboundSubscription[]): OutboundSubscription {
@@ -647,6 +825,80 @@ function ProxyPoolModal({ open, onClose, onImported }: { open: boolean; onClose:
   );
 }
 
+function OutboundImportModal({ capabilities, onClose, onImported }: { capabilities: OutboundCapability[]; onClose: () => void; onImported: () => void }) {
+  const { showToast } = useToast();
+  const { text } = useI18n();
+  const [value, setValue] = useState('');
+  const [preview, setPreview] = useState<OutboundLinkPreview | null>(null);
+  const nodes = preview?.nodes || [];
+  const skipped = preview?.skipped || [];
+  const [selectedIndexes, setSelectedIndexes] = useState<Set<number>>(() => new Set());
+  const previewMutation = useMutation({
+    mutationFn: () => api.previewOutboundLink(value),
+    onSuccess: (result) => {
+      setPreview(result);
+      setSelectedIndexes(new Set(result.nodes.map((_node, index) => index)));
+    },
+    onError: (error) => showToast(errorMessage(error, text('解析节点链接失败')), 'error'),
+  });
+  const create = useMutation({
+    mutationFn: async () => {
+      const links = nodes.filter((_node, index) => selectedIndexes.has(index)).map((node) => node.raw_link || '').filter(Boolean);
+      if (!links.length) throw new Error(text('没有可导入的节点'));
+      return api.importOutbound({ links });
+    },
+    onSuccess: (response) => {
+      if (!showCoreApplyWarning(response, '节点已导入，但核心配置未生效', showToast, text)) showToast(`${response.imported} ${text('个节点已导入')}`, 'success');
+      onImported();
+      onClose();
+    },
+    onError: (error) => showToast(errorMessage(error, text('导入节点失败')), 'error'),
+  });
+  const busy = previewMutation.isPending || create.isPending;
+  const close = () => { if (!create.isPending) onClose(); };
+  const selectedCount = selectedIndexes.size;
+  return (
+    <Modal open title={text('导入节点链接')} onClose={close} footer={
+      <>
+        <button className="btn secondary" disabled={create.isPending} onClick={close}>{text('取消')}</button>
+        <SpinnerButton className="btn secondary" loading={previewMutation.isPending} disabled={create.isPending || !value.trim()} onClick={() => previewMutation.mutate()}>{text('解析')}</SpinnerButton>
+        <SpinnerButton className="btn primary" loading={create.isPending} disabled={previewMutation.isPending || !selectedCount} onClick={() => create.mutate()}>{text('导入选中节点')}{selectedCount ? ' (' + selectedCount + ')' : ''}</SpinnerButton>
+      </>
+    }>
+      <div className="grid gap-3">
+        <Field label={text('节点链接')} help={text('支持 vless://、trojan:// 和 ss:// 链接。一次可粘贴多行，解析后可批量选择导入。')}>
+          <textarea rows={5} value={value} disabled={busy} onChange={(event) => {
+            setValue(event.target.value);
+            setPreview(null);
+            setSelectedIndexes(new Set());
+          }} placeholder="vless://..." />
+        </Field>
+        {nodes.length ? <div className="grid gap-2">
+          <div className="flex items-center justify-between text-xs text-panel-muted">
+            <span>{selectedCount} / {nodes.length}</span>
+            <button className="btn secondary h-7" type="button" disabled={busy} onClick={() => setSelectedIndexes(selectedCount === nodes.length ? new Set() : new Set(nodes.map((_node, index) => index)))}>{text(selectedCount === nodes.length ? '取消全选' : '全选')}</button>
+          </div>
+          {nodes.map((node, index) => {
+            const capability = capabilities.find((item) => item.protocol === node.protocol);
+            const selected = selectedIndexes.has(index);
+            const itemClass = 'rounded-lg border p-3 text-left ' + (selected ? 'border-panel-accent bg-panel-soft' : 'border-panel-line');
+            return <button type="button" aria-pressed={selected} disabled={busy} key={(node.identity || node.address) + '-' + index} className={itemClass} onClick={() => setSelectedIndexes((current) => {
+              const next = new Set(current);
+              if (next.has(index)) next.delete(index); else next.add(index);
+              return next;
+            })}>
+              <div className="flex flex-wrap items-center gap-2 text-sm font-medium"><span>{node.remark || node.address}</span><span className="rounded bg-panel-soft px-2 py-0.5 text-xs">{node.protocol}</span><span className="text-xs text-panel-muted">{capability?.supported_cores?.join(' / ') || '-'}</span><span className="ml-auto text-xs text-panel-muted">{text(selected ? '已选择' : '选择导入')}</span></div>
+              <div className="mt-1 text-xs text-panel-muted">{node.address}:{node.port}</div>
+            </button>;
+          })}
+        </div> : null}
+        {preview && !nodes.length ? <div role="status" className="text-sm text-panel-muted">{text('没有可导入的节点')}</div> : null}
+        {skipped.length ? <div className="rounded-lg bg-panel-soft p-3 text-xs text-panel-muted">{text('跳过')}：{skipped.map((item) => (item.protocol || text('未知协议')) + ' · ' + item.reason).join('；')}</div> : null}
+      </div>
+    </Modal>
+  );
+}
+
 export function isFixedDefaultOutbound(item: Outbound) {
   return (item.tag === 'direct' && item.protocol === 'freedom') || (item.tag === 'blocked' && item.protocol === 'blackhole') || (item.tag === 'dns' && item.protocol === 'dns');
 }
@@ -734,9 +986,10 @@ export function outboundToggleTitle(item: Pick<Outbound, 'enabled' | 'source' | 
   return outboundEnableDisabledReason(item, subscription, text) || text('启停');
 }
 
-function CoreBadges({ item, text }: { item: Outbound; text: (value: string) => string }) {
-  const cores = outboundSupportedCores(item);
-  const level = outboundSupportLevel(item);
+function CoreBadges({ item, capabilities, text }: { item: Outbound; capabilities: Map<string, OutboundCapability>; text: (value: string) => string }) {
+  const capability = capabilities.get(String(item.protocol || '').toLowerCase());
+  const cores = (capability?.supported_cores || outboundSupportedCores(item)) as ReturnType<typeof outboundSupportedCores>;
+  const level = (capability?.support_level || outboundSupportLevel(item)) as ReturnType<typeof outboundSupportLevel>;
   if (level === 'none' && cores.length === 0) return null;
   return (
     <div className="flex flex-wrap items-center gap-1 text-xs text-panel-muted">
