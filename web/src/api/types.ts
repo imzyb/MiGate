@@ -445,6 +445,48 @@ export interface ConfigValidation {
   rules?: number;
 }
 
+export interface ConfigRevisionCore {
+  core: 'xray' | 'sing-box' | string;
+  generated_hash?: string;
+  validation_status: string;
+  apply_status: string;
+  verify_status: string;
+  rollback_status: string;
+  error?: string;
+  can_rollback: boolean;
+}
+
+export interface CoreApplyAttempt {
+  id: number;
+  core: string;
+  phase: string;
+  status: string;
+  detail?: string;
+  started_at: string;
+  finished_at?: string;
+}
+
+export interface ConfigRevision {
+  id: number;
+  parent_revision_id?: number;
+  reason: string;
+  source: string;
+  status: string;
+  config_version: number;
+  created_at: string;
+  completed_at?: string;
+  error?: string;
+  cores?: ConfigRevisionCore[];
+  attempts?: CoreApplyAttempt[];
+}
+
+export interface HealthCenterSummary {
+  overall_status: string;
+  xray: XrayDiagnostics;
+  singbox: SingboxDiagnostics;
+  recent_revisions: ConfigRevision[];
+}
+
 export interface DashboardSummary {
   generated_at: string;
   counts: {

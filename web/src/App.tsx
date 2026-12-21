@@ -14,6 +14,7 @@ const OutboundsPage = lazy(() => import('./routes/OutboundsPage'));
 const RoutingPage = lazy(() => import('./routes/RoutingPage'));
 const TopologyPage = lazy(() => import('./routes/TopologyPage'));
 const CorePage = lazy(() => import('./routes/CorePage'));
+const HealthCenterPage = lazy(() => import('./routes/HealthCenterPage'));
 const SettingsPage = lazy(() => import('./routes/SettingsPage'));
 
 configureCoreApplyJobTracking(api.coreApplyJob);
@@ -36,6 +37,7 @@ export default function App() {
                   <Route path="core" element={<Navigate to="/core/xray" replace />} />
                   <Route path="core/xray" element={<CorePage core="xray" />} />
                   <Route path="core/singbox" element={<CorePage core="singbox" />} />
+                  <Route path="health-center" element={<HealthCenterPage />} />
                   <Route path="xray" element={<Navigate to="/core/xray" replace />} />
                   <Route path="singbox" element={<Navigate to="/core/singbox" replace />} />
                   <Route path="settings" element={<SettingsPage />} />

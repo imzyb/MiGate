@@ -38,6 +38,10 @@ export function refreshUpdateDependencies(queryClient: QueryClient) {
   invalidateQueryKeys(queryClient, [['update-status'], ['update-logs']]);
 }
 
+export function refreshCoreHealthDependencies(queryClient: QueryClient) {
+  invalidateQueryKeys(queryClient, [['health-center'], ['config-revisions'], ['xray', 'status'], ['singbox', 'status'], ['xray', 'diagnostics'], ['singbox', 'diagnostics']]);
+}
+
 export function refreshSessionDependencies(queryClient: QueryClient) {
   invalidateQueryKeys(queryClient, [['sessions']]);
 }
