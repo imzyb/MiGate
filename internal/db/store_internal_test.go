@@ -603,7 +603,7 @@ func TestTrafficSamplesCleanupIsThrottled(t *testing.T) {
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO traffic_samples (sampled_at, engine, scope_type, scope_key, total_up, total_down, rate_up, rate_down, status) VALUES (?, 'xray', 'client', ?, 1, 1, 0, 0, 'ok')`, staleAt.UTC().Format(time.RFC3339Nano), client.StatsKey); err != nil {
 		t.Fatalf("insert manual stale sample: %v", err)
 	}
-	retainedColdAt := newAt.Add(-25 * time.Hour).UTC().Truncate(time.Hour)
+	retainedColdAt := newAt.Add(40 * time.Minute).UTC().Truncate(5 * time.Minute)
 	if minute := retainedColdAt.Minute(); minute%5 != 0 || retainedColdAt.Second() != 0 {
 		t.Fatalf("test setup expected retained cold sample at a five-minute boundary, got %s", retainedColdAt)
 	}
@@ -656,16 +656,88 @@ func TestTrafficSamplesCleanupIsThrottled(t *testing.T) {
 		}
 	}
 	foundRetainedCold = false
+	foundPrunedCold = false
 	for _, sample := range samples {
 		switch sample.SampledAt {
 		case retainedColdAt.Format(time.RFC3339Nano):
 			foundRetainedCold = true
 		case prunedColdAt.Format(time.RFC3339Nano):
-			t.Fatalf("expected off-boundary cold sample to be pruned after throttle expiry, got %+v", samples)
+			foundPrunedCold = true
 		}
 	}
-	if !foundRetainedCold {
-		t.Fatalf("expected five-minute boundary cold sample to survive cleanup, got %+v", samples)
+	if foundRetainedCold || !foundPrunedCold {
+		t.Fatalf("expected the latest cold sample in each five-minute bucket to survive cleanup, got %+v", samples)
+	}
+}
+
+func TestTrafficSamplesCleanupPreservesFiveMinuteUsage(t *testing.T) {
+	store, err := Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	base := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	for index := 0; index < 60; index++ {
+		sampledAt := base.Add(time.Duration(index) * 5 * time.Second)
+		if _, err := store.db.ExecContext(ctx, `
+INSERT INTO traffic_samples (sampled_at, engine, scope_type, scope_key, total_up, total_down, delta_up, delta_down, rate_up, rate_down, window_seconds, status)
+VALUES (?, 'xray', 'client', 'client-a', ?, 0, 100, 0, 20, 0, 5, 'ok')
+`, sampledAt.Format(time.RFC3339Nano), int64(index+1)*100); err != nil {
+			t.Fatalf("insert sample %d: %v", index, err)
+		}
+	}
+
+	params := TrafficAnalyticsSampleParams{
+		ScopeType:     "client",
+		Since:         base,
+		Until:         base.Add(5 * time.Minute),
+		BucketSeconds: 300,
+	}
+	before, err := store.ListTrafficAnalyticsSamples(ctx, params)
+	if err != nil {
+		t.Fatalf("list samples before cleanup: %v", err)
+	}
+	if len(before) != 1 || before[0].DeltaUp != 6000 {
+		t.Fatalf("expected 6000 bytes before cleanup, got %+v", before)
+	}
+
+	cleanup := func(observedAt time.Time) {
+		t.Helper()
+		tx, err := store.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("begin cleanup transaction: %v", err)
+		}
+		if _, err := store.cleanupTrafficSamples(ctx, tx, observedAt); err != nil {
+			tx.Rollback()
+			t.Fatalf("clean traffic samples: %v", err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit traffic cleanup: %v", err)
+		}
+	}
+	cleanup(base.Add(2 * time.Hour))
+
+	var retainedRows int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM traffic_samples WHERE scope_key='client-a'`).Scan(&retainedRows); err != nil {
+		t.Fatalf("count retained samples: %v", err)
+	}
+	after, err := store.ListTrafficAnalyticsSamples(ctx, params)
+	if err != nil {
+		t.Fatalf("list samples after cleanup: %v", err)
+	}
+	if retainedRows != 1 || len(after) != 1 || after[0].DeltaUp != before[0].DeltaUp || after[0].TotalUp != before[0].TotalUp {
+		t.Fatalf("cleanup should retain one complete five-minute sample without losing usage: rows=%d before=%+v after=%+v", retainedRows, before, after)
+	}
+
+	cleanup(base.Add(3 * time.Hour))
+	again, err := store.ListTrafficAnalyticsSamples(ctx, params)
+	if err != nil {
+		t.Fatalf("list samples after repeated cleanup: %v", err)
+	}
+	if len(again) != 1 || again[0].DeltaUp != before[0].DeltaUp {
+		t.Fatalf("repeated cleanup must not double-count or discard usage: %+v", again)
 	}
 }
 

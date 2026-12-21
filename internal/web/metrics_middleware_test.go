@@ -1,6 +1,7 @@
 package web
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -40,5 +41,24 @@ func TestMetricPathHasBoundedCardinality(t *testing.T) {
 	}
 	if got := metricMethod("CUSTOM-VERB"); got != "OTHER" {
 		t.Fatalf("unknown method = %q, want OTHER", got)
+	}
+}
+
+type flushErrorResponseWriter struct {
+	http.ResponseWriter
+	err error
+}
+
+func (w *flushErrorResponseWriter) FlushError() error {
+	return w.err
+}
+
+func TestResponseWrapperPreservesFlushErrors(t *testing.T) {
+	underlying := &flushErrorResponseWriter{ResponseWriter: httptest.NewRecorder(), err: errors.New("flush failed")}
+	w := &responseWrapper{ResponseWriter: underlying, statusCode: http.StatusOK}
+
+	err := http.NewResponseController(w).Flush()
+	if !errors.Is(err, underlying.err) {
+		t.Fatalf("flush error = %v, want %v", err, underlying.err)
 	}
 }

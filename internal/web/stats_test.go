@@ -1362,6 +1362,42 @@ func TestTrafficV2StreamFirstFrameIsSnapshotEvent(t *testing.T) {
 	}
 }
 
+func TestTrafficV2StreamExtendsServerWriteDeadline(t *testing.T) {
+	previousInterval := trafficV2StreamInterval
+	previousResyncEvery := trafficV2StreamResyncEvery
+	trafficV2StreamInterval = 10 * time.Millisecond
+	trafficV2StreamResyncEvery = 100
+	defer func() {
+		trafficV2StreamInterval = previousInterval
+		trafficV2StreamResyncEvery = previousResyncEvery
+	}()
+
+	server := httptest.NewUnstartedServer(trafficV2StreamHandler(&countingSummaryStore{}, newTrafficViewCache(0)))
+	server.Config.WriteTimeout = 50 * time.Millisecond
+	server.Start()
+	defer server.Close()
+
+	client := server.Client()
+	client.Timeout = 2 * time.Second
+	resp, err := client.Get(server.URL)
+	if err != nil {
+		t.Fatalf("open v2 stream: %v", err)
+	}
+	defer resp.Body.Close()
+	reader := bufio.NewReader(resp.Body)
+
+	firstFrame := readSSEFrame(t, reader)
+	if !strings.Contains(firstFrame, "event: snapshot") {
+		t.Fatalf("expected initial snapshot frame, got %q", firstFrame)
+	}
+	for heartbeatCount := 0; heartbeatCount < 10; heartbeatCount++ {
+		frame := readSSEFrame(t, reader)
+		if !strings.Contains(frame, ": keepalive") {
+			t.Fatalf("expected keepalive frame %d, got %q", heartbeatCount+1, frame)
+		}
+	}
+}
+
 func TestTrafficV2StreamSendsPatchAfterSnapshot(t *testing.T) {
 	now := "2026-06-24T00:00:00Z"
 	store := &countingSummaryStore{
@@ -1483,7 +1519,7 @@ func TestTrafficV2AnalyticsUsesInboundSamplesShape(t *testing.T) {
 	}
 	response := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/traffic/v2/analytics?range=1h&scope_type=inbound", nil)
-	trafficV2AnalyticsHandler(store)(response, req)
+	trafficV2AnalyticsHandler(store, nil)(response, req)
 	if response.Code != http.StatusOK {
 		t.Fatalf("expected traffic v2 analytics 200, got %d body=%s", response.Code, response.Body.String())
 	}
@@ -1500,6 +1536,129 @@ func TestTrafficV2AnalyticsUsesInboundSamplesShape(t *testing.T) {
 	}
 	if payload.Summary.Total != 120 || payload.Summary.PeakTotal != 90 || payload.BucketSeconds != 60 || payload.Semantics != "historical_samples" || store.listTrafficSamplesCalls != 2 {
 		t.Fatalf("unexpected analytics summary: %+v calls=%d", payload.Summary, store.listTrafficSamplesCalls)
+	}
+}
+
+func TestTrafficAnalyticsCacheLeaderCancellationDoesNotCancelSharedLoad(t *testing.T) {
+	cache := newTrafficAnalyticsCache(time.Minute)
+	key := trafficAnalyticsCacheKey{rangeKey: "24h", metric: "usage", scope: "inbound", top: 5}
+	loadStarted := make(chan struct{})
+	loadContextDone := make(chan struct{})
+	releaseLoad := make(chan struct{})
+	var loadCalls int
+	var loadMu sync.Mutex
+	load := func(ctx context.Context) (TrafficV2AnalyticsResponse, error) {
+		loadMu.Lock()
+		loadCalls++
+		loadMu.Unlock()
+		select {
+		case <-loadStarted:
+		default:
+			close(loadStarted)
+		}
+		select {
+		case <-releaseLoad:
+			return TrafficV2AnalyticsResponse{Range: "24h"}, nil
+		case <-ctx.Done():
+			close(loadContextDone)
+			return TrafficV2AnalyticsResponse{}, ctx.Err()
+		}
+	}
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderResult := make(chan error, 1)
+	go func() {
+		_, err := cache.get(leaderCtx, key, load)
+		leaderResult <- err
+	}()
+	<-loadStarted
+
+	followerResult := make(chan error, 1)
+	go func() {
+		response, err := cache.get(context.Background(), key, load)
+		if err == nil && response.Range != "24h" {
+			err = fmt.Errorf("unexpected response: %+v", response)
+		}
+		followerResult <- err
+	}()
+
+	cancelLeader()
+	if err := <-leaderResult; !errors.Is(err, context.Canceled) {
+		t.Fatalf("leader request should observe its own cancellation, got %v", err)
+	}
+	select {
+	case <-loadContextDone:
+		t.Fatal("leader cancellation should not cancel the shared cache load")
+	default:
+	}
+	close(releaseLoad)
+	if err := <-followerResult; err != nil {
+		t.Fatalf("follower request should receive shared result after leader cancellation: %v", err)
+	}
+	loadMu.Lock()
+	defer loadMu.Unlock()
+	if loadCalls != 1 {
+		t.Fatalf("concurrent requests should share one load, got %d", loadCalls)
+	}
+}
+
+type trafficStreamErrorWriter struct {
+	header   http.Header
+	flushErr error
+	body     strings.Builder
+}
+
+func (w *trafficStreamErrorWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = make(http.Header)
+	}
+	return w.header
+}
+
+func (w *trafficStreamErrorWriter) WriteHeader(int) {}
+
+func (w *trafficStreamErrorWriter) Write(p []byte) (int, error) {
+	return w.body.Write(p)
+}
+
+func (w *trafficStreamErrorWriter) FlushError() error {
+	return w.flushErr
+}
+
+func (w *trafficStreamErrorWriter) SetWriteDeadline(time.Time) error {
+	return nil
+}
+
+func TestWriteTrafficV2StreamFrameReturnsFalseOnFlushError(t *testing.T) {
+	writer := &trafficStreamErrorWriter{flushErr: errors.New("flush failed")}
+	if writeTrafficV2StreamFrame(writer, "data: frame\n\n") {
+		t.Fatal("expected flush error to terminate the stream write")
+	}
+	if got := writer.body.String(); got != "data: frame\n\n" {
+		t.Fatalf("frame body = %q", got)
+	}
+}
+
+func TestTrafficV2AnalyticsCachesRepeatedRequests(t *testing.T) {
+	t0 := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second)
+	inbound := db.Inbound{ID: 1, Remark: "edge", Protocol: "vless", Port: 443, Enabled: true}
+	store := &countingSummaryStore{
+		inbounds: []db.Inbound{inbound},
+		samples: []db.TrafficSample{
+			{SampledAt: t0.Format(time.RFC3339), Engine: "xray", ScopeType: "inbound", ScopeKey: db.GeneratedInboundTag(inbound), DeltaUp: 10, DeltaDown: 20, Status: "ok"},
+		},
+	}
+	handler := trafficV2AnalyticsHandler(store, newTrafficAnalyticsCache(time.Minute))
+	for requestIndex := 0; requestIndex < 2; requestIndex++ {
+		response := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/traffic/v2/analytics?range=24h&scope_type=inbound", nil)
+		handler(response, req)
+		if response.Code != http.StatusOK {
+			t.Fatalf("request %d returned status %d: %s", requestIndex, response.Code, response.Body.String())
+		}
+	}
+	if store.listInboundTrafficCalls != 1 || store.listTrafficSamplesCalls != 2 {
+		t.Fatalf("repeated analytics request should reuse the response cache: inbound reads=%d sample reads=%d", store.listInboundTrafficCalls, store.listTrafficSamplesCalls)
 	}
 }
 
@@ -1522,7 +1681,7 @@ func TestTrafficV2AnalyticsRanksUseBothScopes(t *testing.T) {
 	}
 	response := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/traffic/v2/analytics?range=30d&scope_type=client", nil)
-	trafficV2AnalyticsHandler(store)(response, req)
+	trafficV2AnalyticsHandler(store, nil)(response, req)
 	if response.Code != http.StatusOK {
 		t.Fatalf("expected traffic v2 analytics 200, got %d body=%s", response.Code, response.Body.String())
 	}
@@ -1562,7 +1721,7 @@ func TestTrafficV2AnalyticsUsesEmailFallbackForClientsWithoutStatsKey(t *testing
 	}
 	response := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/traffic/v2/analytics?range=1h&scope_type=client", nil)
-	trafficV2AnalyticsHandler(store)(response, req)
+	trafficV2AnalyticsHandler(store, nil)(response, req)
 	if response.Code != http.StatusOK {
 		t.Fatalf("expected traffic v2 analytics 200, got %d body=%s", response.Code, response.Body.String())
 	}
@@ -1635,7 +1794,7 @@ func TestTrafficV2AnalyticsFallbackKeepsSharedClientKeyPerEngine(t *testing.T) {
 	}
 	response := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/traffic/v2/analytics?range=1h&scope_type=inbound&top=2", nil)
-	trafficV2AnalyticsHandler(store)(response, req)
+	trafficV2AnalyticsHandler(store, nil)(response, req)
 	if response.Code != http.StatusOK {
 		t.Fatalf("expected traffic v2 analytics 200, got %d body=%s", response.Code, response.Body.String())
 	}
@@ -1708,7 +1867,7 @@ func TestTrafficV2AnalyticsFallsBackToClientSamplesForMissingInboundSamples(t *t
 	}
 	response := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/traffic/v2/analytics?range=1h&scope_type=inbound", nil)
-	trafficV2AnalyticsHandler(store)(response, req)
+	trafficV2AnalyticsHandler(store, nil)(response, req)
 	if response.Code != http.StatusOK {
 		t.Fatalf("expected traffic v2 analytics 200, got %d body=%s", response.Code, response.Body.String())
 	}
@@ -1766,7 +1925,7 @@ func TestTrafficV2AnalyticsEmptyReasonWhenOnlyNonAggregateSamplesRemain(t *testi
 	}
 	response := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/traffic/v2/analytics?range=1h&scope_type=client", nil)
-	trafficV2AnalyticsHandler(store)(response, req)
+	trafficV2AnalyticsHandler(store, nil)(response, req)
 	if response.Code != http.StatusOK {
 		t.Fatalf("expected traffic v2 analytics 200, got %d body=%s", response.Code, response.Body.String())
 	}

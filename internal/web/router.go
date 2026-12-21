@@ -30,6 +30,7 @@ func NewRouter(options ...Option) http.Handler {
 	}
 	mux := http.NewServeMux()
 	trafficCache := newTrafficViewCache(2 * time.Second)
+	trafficAnalyticsCache := newTrafficAnalyticsCache(trafficAnalyticsCacheTTL)
 	coreCache := newCoreStatusCache(3 * time.Second)
 	cfg.coreCache = coreCache
 	if cfg.applyJobs == nil {
@@ -42,7 +43,7 @@ func NewRouter(options ...Option) http.Handler {
 	mux.Handle("/favicon.svg", staticRootAssetHandler("/favicon.svg"))
 	mux.Handle("/favicon.ico", staticRootAssetHandler("/favicon.ico"))
 	mux.HandleFunc("/login", loginPageHandler(&cfg))
-	registerAPIRoutes(mux, &cfg, trafficCache, coreCache)
+	registerAPIRoutes(mux, &cfg, trafficCache, trafficAnalyticsCache, coreCache)
 	mux.HandleFunc("/sub/", subscriptionHandler(&cfg))
 	mux.HandleFunc("/", spaHandler(cfg.basePath))
 	handler := csrfMiddleware(mux, &cfg)

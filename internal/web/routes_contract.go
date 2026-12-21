@@ -30,17 +30,18 @@ type Route struct {
 }
 
 type routeDeps struct {
-	cfg          *routerConfig
-	trafficCache *trafficViewCache
-	coreCache    *coreStatusCache
+	cfg                   *routerConfig
+	trafficCache          *trafficViewCache
+	trafficAnalyticsCache *trafficAnalyticsCache
+	coreCache             *coreStatusCache
 }
 
 func (r Route) register(mux *http.ServeMux, deps *routeDeps) {
 	mux.HandleFunc(r.Path, r.Build(deps))
 }
 
-func registerAPIRoutes(mux *http.ServeMux, cfg *routerConfig, trafficCache *trafficViewCache, coreCache *coreStatusCache) {
-	deps := &routeDeps{cfg: cfg, trafficCache: trafficCache, coreCache: coreCache}
+func registerAPIRoutes(mux *http.ServeMux, cfg *routerConfig, trafficCache *trafficViewCache, trafficAnalyticsCache *trafficAnalyticsCache, coreCache *coreStatusCache) {
+	deps := &routeDeps{cfg: cfg, trafficCache: trafficCache, trafficAnalyticsCache: trafficAnalyticsCache, coreCache: coreCache}
 	registered := map[string]bool{}
 	for _, route := range routeTable() {
 		if registered[route.Path] {
@@ -99,7 +100,9 @@ func routeTable() []Route {
 		route(http.MethodPost, "/api/routing-rules/", AuthRequired, CSRFRequired, "routingRuleChildrenHandler", func(d *routeDeps) http.HandlerFunc { return routingRuleChildrenHandler(d.cfg) }),
 		route(http.MethodGet, "/api/stats", AuthRequired, CSRFNotRequired, "statsHandler", func(d *routeDeps) http.HandlerFunc { return statsHandler(d.cfg.store, d.cfg.statsClient) }),
 		route(http.MethodGet, "/api/traffic/v2/snapshot", AuthRequired, CSRFNotRequired, "trafficV2SnapshotHandler", func(d *routeDeps) http.HandlerFunc { return trafficV2SnapshotHandler(d.cfg.store, d.trafficCache) }),
-		route(http.MethodGet, "/api/traffic/v2/analytics", AuthRequired, CSRFNotRequired, "trafficV2AnalyticsHandler", func(d *routeDeps) http.HandlerFunc { return trafficV2AnalyticsHandler(d.cfg.store) }),
+		route(http.MethodGet, "/api/traffic/v2/analytics", AuthRequired, CSRFNotRequired, "trafficV2AnalyticsHandler", func(d *routeDeps) http.HandlerFunc {
+			return trafficV2AnalyticsHandler(d.cfg.store, d.trafficAnalyticsCache)
+		}),
 		route(http.MethodGet, "/api/traffic/v2/stream", AuthRequired, CSRFNotRequired, "trafficV2StreamHandler", func(d *routeDeps) http.HandlerFunc { return trafficV2StreamHandler(d.cfg.store, d.trafficCache) }),
 		route(http.MethodGet, "/api/dashboard/summary", AuthRequired, CSRFNotRequired, "dashboardSummaryHandler", func(d *routeDeps) http.HandlerFunc { return dashboardSummaryHandler(d.cfg) }),
 		route(http.MethodGet, "/api/system/resources", AuthRequired, CSRFNotRequired, "systemResourcesHandler", func(*routeDeps) http.HandlerFunc { return systemResourcesHandler() }),

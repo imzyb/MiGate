@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/imzyb/MiGate/internal/db"
+	"golang.org/x/sync/singleflight"
 )
 
 const trafficStreamInterval = 5 * time.Second
@@ -30,6 +31,110 @@ type trafficViewCache struct {
 
 func newTrafficViewCache(ttl time.Duration) *trafficViewCache {
 	return &trafficViewCache{ttl: ttl, now: time.Now}
+}
+
+const (
+	trafficAnalyticsCacheTTL        = 10 * time.Second
+	trafficAnalyticsCacheMaxEntries = 16
+	trafficAnalyticsLoadTimeout     = 30 * time.Second
+)
+
+type trafficAnalyticsCacheKey struct {
+	rangeKey string
+	metric   string
+	scope    string
+	top      int
+}
+
+func (key trafficAnalyticsCacheKey) string() string {
+	return fmt.Sprintf("%s/%s/%s/%d", key.rangeKey, key.metric, key.scope, key.top)
+}
+
+type trafficAnalyticsCacheEntry struct {
+	response  TrafficV2AnalyticsResponse
+	expiresAt time.Time
+}
+
+type trafficAnalyticsCache struct {
+	ttl     time.Duration
+	now     func() time.Time
+	mu      sync.Mutex
+	entries map[trafficAnalyticsCacheKey]trafficAnalyticsCacheEntry
+	flight  singleflight.Group
+}
+
+func newTrafficAnalyticsCache(ttl time.Duration) *trafficAnalyticsCache {
+	return &trafficAnalyticsCache{
+		ttl:     ttl,
+		now:     time.Now,
+		entries: make(map[trafficAnalyticsCacheKey]trafficAnalyticsCacheEntry),
+	}
+}
+
+func (c *trafficAnalyticsCache) get(ctx context.Context, key trafficAnalyticsCacheKey, load func(context.Context) (TrafficV2AnalyticsResponse, error)) (TrafficV2AnalyticsResponse, error) {
+	if c == nil || c.ttl <= 0 {
+		return load(ctx)
+	}
+	if response, ok := c.cached(key); ok {
+		return response, nil
+	}
+
+	result := c.flight.DoChan(key.string(), func() (any, error) {
+		if response, ok := c.cached(key); ok {
+			return response, nil
+		}
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), trafficAnalyticsLoadTimeout)
+		defer cancel()
+		response, err := load(loadCtx)
+		if err != nil {
+			return nil, err
+		}
+		c.store(key, response)
+		return response, nil
+	})
+	select {
+	case <-ctx.Done():
+		return TrafficV2AnalyticsResponse{}, ctx.Err()
+	case result := <-result:
+		if result.Err != nil {
+			return TrafficV2AnalyticsResponse{}, result.Err
+		}
+		return result.Val.(TrafficV2AnalyticsResponse), nil
+	}
+}
+
+func (c *trafficAnalyticsCache) cached(key trafficAnalyticsCacheKey) (TrafficV2AnalyticsResponse, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok || !c.now().Before(entry.expiresAt) {
+		delete(c.entries, key)
+		return TrafficV2AnalyticsResponse{}, false
+	}
+	return entry.response, true
+}
+
+func (c *trafficAnalyticsCache) store(key trafficAnalyticsCacheKey, response TrafficV2AnalyticsResponse) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	for existingKey, entry := range c.entries {
+		if !now.Before(entry.expiresAt) {
+			delete(c.entries, existingKey)
+		}
+	}
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= trafficAnalyticsCacheMaxEntries {
+		var oldestKey trafficAnalyticsCacheKey
+		var oldestExpiry time.Time
+		for existingKey, entry := range c.entries {
+			if oldestExpiry.IsZero() || entry.expiresAt.Before(oldestExpiry) {
+				oldestKey = existingKey
+				oldestExpiry = entry.expiresAt
+			}
+		}
+		delete(c.entries, oldestKey)
+	}
+	c.entries[key] = trafficAnalyticsCacheEntry{response: response, expiresAt: now.Add(c.ttl)}
 }
 
 func (c *trafficViewCache) get(ctx context.Context, store Store) (trafficView, error) {

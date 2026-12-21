@@ -83,13 +83,23 @@ func (w *responseWrapper) Write(p []byte) (int, error) {
 
 // Flush preserves streaming handlers such as the traffic event stream.
 func (w *responseWrapper) Flush() {
+	_ = w.FlushError()
+}
+
+// FlushError preserves flush failures for handlers that use ResponseController.
+func (w *responseWrapper) FlushError() error {
 	if !w.wroteHeader {
 		w.wroteHeader = true
 		w.statusCode = http.StatusOK
 	}
+	if flusher, ok := w.ResponseWriter.(interface{ FlushError() error }); ok {
+		return flusher.FlushError()
+	}
 	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
 		flusher.Flush()
+		return nil
 	}
+	return http.ErrNotSupported
 }
 
 // Unwrap lets http.ResponseController reach optional interfaces implemented by

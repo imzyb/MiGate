@@ -413,7 +413,7 @@ func TestRouteTableIsAPIContractSource(t *testing.T) {
 			t.Fatalf("routes_contract.go missing route table marker %q", want)
 		}
 	}
-	if !strings.Contains(router, "registerAPIRoutes(mux, &cfg, trafficCache, coreCache)") {
+	if !strings.Contains(router, "registerAPIRoutes(mux, &cfg, trafficCache, trafficAnalyticsCache, coreCache)") {
 		t.Fatal("router.go must register API routes through route table")
 	}
 	if strings.Contains(router, `mux.HandleFunc("/api/`) {
