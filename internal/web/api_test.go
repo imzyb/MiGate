@@ -5911,7 +5911,7 @@ func TestXrayApplyAPIUsesInjectedSingboxApplier(t *testing.T) {
 		router.ServeHTTP(status, httptest.NewRequest(http.MethodGet, "/api/xray/status", nil))
 		body := status.Body.String()
 		return strings.Contains(body, `"apply_job"`) &&
-			strings.Contains(body, `"status":"succeeded"`) &&
+			strings.Contains(body, `"status":"failed"`) &&
 			strings.Contains(body, `sing-box apply failed`) &&
 			strings.Contains(body, `injected apply failed`)
 	})

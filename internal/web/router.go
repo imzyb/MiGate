@@ -1,9 +1,12 @@
 package web
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/imzyb/MiGate/internal/paths"
 )
 
 func NewRouter(options ...Option) http.Handler {
@@ -14,6 +17,7 @@ func NewRouter(options ...Option) http.Handler {
 		httpPoolURL:       defaultHTTPPoolURL,
 		httpsPoolURL:      defaultHTTPSPoolURL,
 		updateCheckURL:    defaultUpdateCheckURL,
+		revisionBackupDir: paths.BackupDir,
 		loginLimiter:      newLoginLimiter(defaultLoginFailureLimit, defaultLoginCooldown),
 		loginFailureLimit: defaultLoginFailureLimit,
 		loginCooldown:     defaultLoginCooldown,
@@ -39,6 +43,7 @@ func NewRouter(options ...Option) http.Handler {
 	if cfg.coreApplyTimeout <= 0 {
 		cfg.coreApplyTimeout = 2 * time.Minute
 	}
+	recoverInterruptedRevisions(context.Background(), &cfg)
 	mux.Handle("/assets/", staticAssetsHandler())
 	mux.Handle("/favicon.svg", staticRootAssetHandler("/favicon.svg"))
 	mux.Handle("/favicon.ico", staticRootAssetHandler("/favicon.ico"))

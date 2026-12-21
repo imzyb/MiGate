@@ -13,6 +13,13 @@ MiGate API handlers live in `internal/web`. New endpoints must follow this contr
 - Link imports accept a `links` array and create the selected profiles in one
   SQLite transaction. The singular `link` field remains supported. Validation
   errors include a one-based `link_index` in `error.fields`.
+- Core reliability endpoints expose `GET /api/health-center`, `GET /api/config-revisions`,
+  `GET /api/config-revisions/:id`, and the confirmed
+  `POST /api/config-revisions/:id/rollback` operation. Diagnostic actions use
+  `POST /api/health-center/actions` with a core and action name. Applying and
+  restarting require explicit confirmation.
+- Core apply revisions persist per-core apply attempts and private config snapshots
+  under MiGate's backup directory. Snapshot file paths are not returned by the API.
 - Status reads are `GET`: `/api/xray/status`, `/api/singbox/status`, `/api/service/status`.
 - Dangerous operations are `POST` and require explicit confirmation fields.
 - Certificate assets use `/api/certificates`; legacy `/api/cert/status` and

@@ -294,6 +294,7 @@ type routerConfig struct {
 	applyJobs           *coreApplyJobManager
 	coreApplyTimeout    time.Duration
 	coreApplyRetryDelay func(int) time.Duration
+	revisionBackupDir   string
 	autoCoreApply       bool
 }
 

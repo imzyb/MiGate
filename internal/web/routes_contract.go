@@ -44,11 +44,12 @@ func registerAPIRoutes(mux *http.ServeMux, cfg *routerConfig, trafficCache *traf
 	deps := &routeDeps{cfg: cfg, trafficCache: trafficCache, trafficAnalyticsCache: trafficAnalyticsCache, coreCache: coreCache}
 	registered := map[string]bool{}
 	for _, route := range routeTable() {
-		if registered[route.Path] {
+		key := route.Path
+		if registered[key] {
 			continue
 		}
 		route.register(mux, deps)
-		registered[route.Path] = true
+		registered[key] = true
 	}
 }
 
@@ -73,6 +74,11 @@ func routeTable() []Route {
 		route(http.MethodDelete, "/api/sessions/", AuthRequired, CSRFRequired, "sessionRevokeHandler", func(d *routeDeps) http.HandlerFunc { return sessionRevokeHandler(d.cfg) }),
 		route(http.MethodGet, "/api/health", AuthPublic, CSRFNotRequired, "healthHandler", func(*routeDeps) http.HandlerFunc { return healthHandler }),
 		route(http.MethodGet, "/api/metrics", AuthRequired, CSRFNotRequired, "metricsHandler", func(*routeDeps) http.HandlerFunc { return metricsHandler() }),
+		route(http.MethodGet, "/api/health-center", AuthRequired, CSRFNotRequired, "healthCenterHandler", func(d *routeDeps) http.HandlerFunc { return healthCenterHandler(d.cfg) }),
+		route(http.MethodPost, "/api/health-center/actions", AuthRequired, CSRFRequired, "healthCenterActionHandler", func(d *routeDeps) http.HandlerFunc { return healthCenterActionHandler(d.cfg) }),
+		route(http.MethodGet, "/api/config-revisions", AuthRequired, CSRFNotRequired, "configRevisionsHandler", func(d *routeDeps) http.HandlerFunc { return configRevisionsHandler(d.cfg) }),
+		route(http.MethodGet, "/api/config-revisions/", AuthRequired, CSRFNotRequired, "configRevisionHandler", func(d *routeDeps) http.HandlerFunc { return configRevisionHandler(d.cfg) }),
+		route(http.MethodPost, "/api/config-revisions/", AuthRequired, CSRFRequired, "configRevisionHandler", func(d *routeDeps) http.HandlerFunc { return configRevisionHandler(d.cfg) }),
 		route(http.MethodGet, "/api/inbound-capabilities", AuthRequired, CSRFNotRequired, "inboundCapabilitiesHandler", func(*routeDeps) http.HandlerFunc { return inboundCapabilitiesHandler }),
 		route(http.MethodGet, "/api/outbound-capabilities", AuthRequired, CSRFNotRequired, "outboundCapabilitiesHandler", func(*routeDeps) http.HandlerFunc { return outboundCapabilitiesHandler }),
 		route(http.MethodPost, "/api/reality/keypair", AuthRequired, CSRFRequired, "realityKeypairHandler", func(*routeDeps) http.HandlerFunc { return realityKeypairHandler }),
