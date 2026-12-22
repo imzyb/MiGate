@@ -7,6 +7,7 @@ import {
   GitBranch,
   HeartPulse,
   Languages,
+  Wrench,
   LogOut,
   Moon,
   ServerCog,
@@ -17,9 +18,10 @@ import {
 import { useMutation, useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { api } from '../api/endpoints';
+import { setTOTPEnabled } from '../api/client';
 import { useI18n } from '../lib/i18n';
 import { useToast } from '../components/ui';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 const navItems = [
   { to: '/', key: 'overview', icon: Gauge },
@@ -27,6 +29,7 @@ const navItems = [
   { to: '/outbounds', key: 'outbounds', icon: Boxes },
   { to: '/core', key: 'core', icon: ServerCog },
   { to: '/health-center', key: 'health_center', icon: HeartPulse },
+  { to: '/maintenance', key: 'maintenance_center', icon: Wrench },
   { to: '/routing', key: 'routing', icon: GitBranch },
   { to: '/topology', key: 'topology', icon: GitBranch },
   { to: '/settings', key: 'settings', icon: Settings },
@@ -41,6 +44,7 @@ export default function AppLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const session = useQuery({ queryKey: ['session'], queryFn: api.session, staleTime: 5 * 60_000 });
+  useEffect(() => { setTOTPEnabled(Boolean(session.data?.totp_enabled)); }, [session.data?.totp_enabled]);
   const version = useQuery({ queryKey: ['version'], queryFn: api.version, staleTime: 10 * 60_000 });
   const logout = useMutation({
     mutationFn: api.logout,

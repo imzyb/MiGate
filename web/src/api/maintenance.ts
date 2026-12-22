@@ -1,0 +1,25 @@
+import { apiText, get, post } from './client';
+import type { AuditEvent, BackupArtifact, MaintenanceOperation } from './types';
+
+const confirmedSystemAction = { confirm: true, allow_system_changes: true };
+
+export const maintenanceAPI = {
+  operations: () => get<MaintenanceOperation[]>('/api/operations'),
+  auditEvents: () => get<AuditEvent[]>('/api/audit-events'),
+  backups: () => get<BackupArtifact[]>('/api/backups'),
+  createBackup: () => post<{ operation_id: number }>('/api/backups', confirmedSystemAction),
+  verifyBackup: (id: number) => get<{ backup: BackupArtifact; entries: string[]; restorable: boolean }>('/api/backups/' + id + '/verify'),
+  previewRestore: (id: number) => get<{ backup: BackupArtifact; entries: string[]; restorable: boolean }>('/api/backups/' + id + '/restore/preview'),
+  restoreBackup: (id: number) => post<{ operation_id: number }>('/api/backups/' + id + '/restore', confirmedSystemAction),
+  deleteBackup: (id: number) => post<{ status: string }>('/api/backups/' + id + '/delete', confirmedSystemAction),
+  retryOperation: (id: number) => post<{ operation_id: number }>('/api/operations/' + id + '/retry', confirmedSystemAction),
+  cancelOperation: (id: number) => post<{ operation_id: number; status: string }>('/api/operations/' + id + '/cancel', confirmedSystemAction),
+  exportAuditEvents: async () => {
+    const csv = await apiText('/api/audit-events/export');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    link.download = 'migate-audit-events.csv';
+    link.click();
+    URL.revokeObjectURL(link.href);
+  },
+};

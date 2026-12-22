@@ -50,6 +50,10 @@ export function refreshSessionState(queryClient: QueryClient) {
   invalidateQueryKeys(queryClient, [['session']]);
 }
 
+export function refreshMaintenanceDependencies(queryClient: QueryClient) {
+  invalidateQueryKeys(queryClient, [['operations'], ['backups'], ['audit-events']]);
+}
+
 export function invalidateTrafficV2Snapshot(queryClient: QueryClient) {
   queryClient.invalidateQueries({ queryKey: ['traffic-v2-snapshot'] });
 }

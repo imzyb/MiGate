@@ -10,6 +10,11 @@ import SettingsPage from './SettingsPage';
 
 const apiMock = vi.hoisted(() => ({
   session: vi.fn(async () => ({ auth_enabled: true, authenticated: true, username: 'sam', default_password: false })),
+  totpStatus: vi.fn(async () => ({ enabled: false })),
+  totpSetup: vi.fn(async () => ({ secret: 'JBSWY3DPEHPK3PXP', otpauth_uri: 'otpauth://totp/MiGate' })),
+  totpConfirm: vi.fn(async () => ({ enabled: true, recovery_codes: ['ABCD123456'] })),
+  totpDisable: vi.fn(async () => ({ status: 'disabled' })),
+  totpRecoveryCodes: vi.fn(async () => ({ recovery_codes: ['EFGH123456'] })),
   settings: vi.fn(async () => ({
     panel_port: 8080,
     web_base_path: '/',

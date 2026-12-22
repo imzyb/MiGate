@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { LockKeyhole } from 'lucide-react';
-import { basePath } from '../api/client';
+import { basePath, setTOTPEnabled } from '../api/client';
 import { api } from '../api/endpoints';
 import type { Session } from '../api/types';
 import { Field, useToast } from '../components/ui';
@@ -15,6 +15,8 @@ import { z } from '../lib/zod';
 const schema = z.object({
   username: z.string().min(1),
   password: z.string().min(1),
+  totp_code: z.string().optional(),
+  recovery_code: z.string().optional(),
 });
 
 type FormValues = z.infer<typeof schema>;
@@ -29,14 +31,16 @@ export default function LoginPage() {
   const form = useForm<FormValues>({ resolver: zodResolver(schema), defaultValues: { username: 'admin', password: '' } });
   const target = redirectTarget(location);
   const login = useMutation({
-    mutationFn: (values: FormValues) => api.login(values.username, values.password),
+    mutationFn: (values: FormValues) => api.login(values.username, values.password, values.totp_code, values.recovery_code),
     onSuccess: (_data, values) => {
+      setTOTPEnabled(Boolean(session.data?.totp_enabled));
       queryClient.setQueryData<Session>(['session'], {
         auth_enabled: true,
         authenticated: true,
         username: values.username,
         revoked: false,
         default_password: false,
+        totp_enabled: session.data?.totp_enabled,
       });
       navigate(target, { replace: true });
       refreshSessionState(queryClient);
@@ -70,6 +74,7 @@ export default function LoginPage() {
           <Field label={text('密码')}>
             <input {...form.register('password')} type="password" autoComplete="current-password" />
           </Field>
+        {session.data?.totp_enabled ? <Field label={text('TOTP 验证码或恢复码')}><input {...form.register('totp_code')} autoComplete="one-time-code" /></Field> : null}
           <button className="btn primary h-10" disabled={login.isPending}>
             {login.isPending ? text('登录中...') : text('登录')}
           </button>

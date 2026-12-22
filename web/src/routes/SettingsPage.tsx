@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Clock3, ExternalLink, FileKey2, Link2, RefreshCw, RotateCcw, Save, ShieldCheck, ShieldX, Trash2, UploadCloud } from 'lucide-react';
+import QRCode from 'qrcode';
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Controller, useForm } from 'react-hook-form';
 import type { UseFormReturn } from 'react-hook-form';
-import { ApiError, getAPIErrorMessage } from '../api/client';
+import { ApiError, getAPIErrorMessage, setTOTPEnabled } from '../api/client';
 import { api } from '../api/endpoints';
 import type { CertificateOperation, CertificatePreflight, Inbound, ManagedCertificate, Settings, UpdateCheck, UpdateStatus, VersionInfo } from '../api/types';
 import { Card, EmptyState, Field, LoadingBlock, SpinnerButton, useConfirm, useToast } from '../components/ui';
@@ -34,6 +35,13 @@ export default function SettingsPage() {
   const [preflightResult, setPreflightResult] = useState<CertificatePreflight | null>(null);
   const [certWorkspace, setCertWorkspace] = useState<CertificateWorkspace>('acme');
   const [showUpdateLogs, setShowUpdateLogs] = useState(false);
+  const [totpSecret, setTotpSecret] = useState('');
+  const [totpURI, setTotpURI] = useState('');
+  const [totpQR, setTotpQR] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
   const [revokingSessionId, setRevokingSessionId] = useState<number | null>(null);
   const session = useQuery({ queryKey: ['session'], queryFn: api.session, staleTime: 5 * 60_000 });
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.settings, retry: false, staleTime: 60_000 });
@@ -68,6 +76,7 @@ export default function SettingsPage() {
     refetchInterval: () => updateDependencyRefetchInterval(watchUpdateStatus),
   });
   const sessions = useQuery({ queryKey: ['sessions'], queryFn: api.sessions, retry: false, staleTime: 60_000 });
+  const totp = useQuery({ queryKey: ['totp-status'], queryFn: api.totpStatus, retry: false });
   const service = useQuery({
     queryKey: ['service-status'],
     queryFn: api.serviceStatus,
@@ -239,6 +248,11 @@ export default function SettingsPage() {
     onError: (error) => showToast(errorMessage(error, text('撤销其他会话失败')), 'error'),
   });
   const sessionItems = sessions.data || [];
+  useEffect(() => { setTOTPEnabled(Boolean(totp.data?.enabled)); }, [totp.data?.enabled]);
+  useEffect(() => {
+    if (!totpURI) { setTotpQR(''); return; }
+    void QRCode.toDataURL(totpURI, { margin: 1, width: 220 }).then(setTotpQR).catch(() => setTotpQR(''));
+  }, [totpURI]);
   const visibleSessions = showAllSessions ? sessionItems : sessionItems.slice(0, defaultVisibleSessions);
   const hiddenSessionCount = Math.max(0, sessionItems.length - visibleSessions.length);
   const waitingForService = watchUpdateStatus && [updateStatus, updateLogs, service, version, updateCheck].some((query) => query.isError);
@@ -265,11 +279,33 @@ export default function SettingsPage() {
         settings={settings.data}
         saving={save.isPending}
         restarting={restart.isPending}
-        onSubmit={(values) => save.mutate(values)}
+        onSubmit={async (values) => { if (session.data?.totp_enabled && !(await confirm({ title: text('保存高风险设置？'), description: text('此操作需要 TOTP 验证。'), tone: 'danger' }))) return; save.mutate(values); }}
         onRefresh={() => refreshQueries([settings, cert, service])}
         onRestart={async () => (await confirm({ title: text('重启 MiGate 服务？'), description: text('服务重启后当前连接可能短暂中断。'), tone: 'danger' })) && restart.mutate()}
         text={text}
       />
+      <Card className="p-5">
+        <h2 className="section-title">{text('双重验证')}</h2>
+        <p className="mt-1 text-sm text-panel-muted">{text('使用验证器应用保护登录和高风险维护操作。')}</p>
+        {totp.data?.enabled ? <div className="mt-4 grid gap-3">
+          <p className="text-sm">{text('TOTP 已启用。恢复码只能使用一次，请妥善保存。')}</p>
+          <Field label={text('TOTP 验证码或恢复码')}><input value={totpCode} onChange={(event) => setTotpCode(event.target.value)} autoComplete="one-time-code" /></Field>
+          <div className="flex flex-wrap gap-2">
+            <SpinnerButton className="btn secondary" loading={false} onClick={async () => { try { const result = await api.totpRecoveryCodes(totpCode); setRecoveryCodes(result.recovery_codes); setTotpCode(''); } catch (error) { showToast(errorMessage(error, text('恢复码更新失败')), 'error'); } }}>{text('重新生成恢复码')}</SpinnerButton>
+            <SpinnerButton className="btn danger" loading={false} onClick={async () => { try { await api.totpDisable(totpCode); setTOTPEnabled(false); setTotpCode(''); setRecoveryCodes([]); await refreshQuery(totp); } catch (error) { showToast(errorMessage(error, text('关闭双重验证失败')), 'error'); } }}>{text('关闭 TOTP')}</SpinnerButton>
+          </div>
+        </div> : <div className="mt-4 grid gap-3">
+          <SpinnerButton className="btn primary" loading={false} onClick={async () => { try { const result = await api.totpSetup(); setTotpSecret(result.secret); setTotpURI(result.otpauth_uri); } catch (error) { showToast(errorMessage(error, text('TOTP 设置失败')), 'error'); } }}>{text('设置 TOTP')}</SpinnerButton>
+          {totpSecret ? <><p className="break-all rounded bg-panel-soft p-3 font-mono text-sm">{totpSecret}</p>{totpQR ? <img src={totpQR} alt={text('TOTP 二维码')} className="h-56 w-56 rounded bg-white p-2" /> : null}<Field label={text('验证器验证码')}><input value={totpCode} onChange={(event) => setTotpCode(event.target.value)} inputMode="numeric" autoComplete="one-time-code" /></Field><SpinnerButton className="btn primary" loading={false} onClick={async () => { try { const result = await api.totpConfirm(totpCode); setRecoveryCodes(result.recovery_codes); setTotpSecret(''); setTotpURI(''); setTotpCode(''); setTOTPEnabled(true); await refreshQuery(totp); } catch (error) { showToast(errorMessage(error, text('TOTP 验证失败')), 'error'); } }}>{text('验证并启用')}</SpinnerButton></> : null}
+        </div>}
+        {recoveryCodes.length ? <div className="mt-4 rounded border border-amber-300 bg-amber-50 p-3 text-sm"><p>{text('请立即保存恢复码，离开页面后不会再次显示。')}</p><div className="mt-2 grid grid-cols-2 gap-1 font-mono">{recoveryCodes.map((code) => <span key={code}>{code}</span>)}</div></div> : null}
+        <div className="mt-5 grid gap-3 border-t border-panel-line pt-4">
+          <h3 className="text-sm font-semibold">{text('修改面板密码')}</h3>
+          <Field label={text('当前密码')}><input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></Field>
+          <Field label={text('新密码')}><input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></Field>
+          <SpinnerButton className="btn secondary justify-self-start" loading={false} disabled={!currentPassword || newPassword.length < 12} onClick={async () => { if (!(await confirm({ title: text('修改面板密码？'), description: text('其他活动会话将退出登录。'), tone: 'danger' }))) return; try { await api.changePassword(currentPassword, newPassword); setCurrentPassword(''); setNewPassword(''); showToast(text('密码已更新'), 'success'); void refreshSessionDependencies(queryClient); } catch (error) { showToast(errorMessage(error, text('密码更新失败')), 'error'); } }}>{text('更新密码')}</SpinnerButton>
+        </div>
+      </Card>
       <Card className="p-5">
         <details className="settings-section-details">
           <summary>

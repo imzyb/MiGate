@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { api } from './endpoints';
-import { ApiError, appPath, basePath, apiFetch, getAPIErrorMessage } from './client';
+import { ApiError, appPath, basePath, apiFetch, getAPIErrorMessage, setOneTimeTOTPCode, setTOTPEnabled } from './client';
 
 describe('api client', () => {
   it('detects base path from panel routes', () => {
@@ -43,6 +43,21 @@ describe('api client', () => {
     expect(basePath()).toBe('/panel');
     expect(appPath('/api/routing-rules')).toBe('/panel/api/routing-rules');
     window.__MIGATE_BASE_PATH__ = undefined;
+  });
+
+  it('sends TOTP only on protected writes and consumes the supplied code', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ status: 'ok' }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    setTOTPEnabled(true);
+    setOneTimeTOTPCode('123456');
+    await api.xrayApply();
+    const protectedRequest = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    expect(new Headers(protectedRequest?.headers).get('X-MiGate-TOTP')).toBe('123456');
+    await api.verifyBackup(5);
+    const readOnlyRequest = fetchMock.mock.calls[1]?.[1] as RequestInit | undefined;
+    expect(new Headers(readOnlyRequest?.headers).get('X-MiGate-TOTP')).toBeNull();
+    setTOTPEnabled(false);
+    vi.unstubAllGlobals();
   });
 
   it('prefers standard backend error message', async () => {

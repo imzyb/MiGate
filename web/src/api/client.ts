@@ -27,6 +27,18 @@ export interface APIErrorBody {
   status?: number;
 }
 
+let totpEnabled = false;
+let oneTimeTOTPCode = '';
+
+export function setTOTPEnabled(enabled: boolean) {
+  totpEnabled = enabled;
+  window.dispatchEvent(new CustomEvent('migate-totp-status', { detail: enabled }));
+}
+
+export function setOneTimeTOTPCode(code: string) {
+  oneTimeTOTPCode = code.trim();
+}
+
 export function basePath(): string {
   if (window.__MIGATE_BASE_PATH__) return window.__MIGATE_BASE_PATH__;
   const path = window.location.pathname;
@@ -38,7 +50,7 @@ export function basePath(): string {
   if (path === '/' || path === '/login') return '';
   if (path === '/panel') return '/panel';
   if (path.endsWith('/login')) return path.slice(0, -'/login'.length);
-  const spaRoutes = ['/inbounds', '/outbounds', '/routing', '/topology', '/core', '/xray', '/singbox', '/settings'];
+  const spaRoutes = ['/inbounds', '/outbounds', '/routing', '/topology', '/core', '/xray', '/singbox', '/health-center', '/maintenance', '/settings'];
   for (const route of spaRoutes) {
     if (path === route) return '';
     if (path.endsWith(route)) return path.slice(0, -route.length);
@@ -63,6 +75,16 @@ async function parseResponse(response: Response) {
 
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
+  const method = (init.method || 'GET').toUpperCase();
+  const requestPath = normalizeAPIPath(path);
+  if (totpEnabled && method !== 'GET' && method !== 'HEAD' && isTOTPProtectedPath(requestPath)) {
+    const code = oneTimeTOTPCode || window.prompt('请输入验证器验证码或恢复码 / Enter an authenticator code or recovery code')?.trim() || '';
+    if (!code) throw new ApiError(403, 'totp_required', null, { code: 'totp_required' });
+    headers.set('X-MiGate-TOTP', code);
+    oneTimeTOTPCode = '';
+  } else {
+    oneTimeTOTPCode = '';
+  }
   const hasBody = init.body !== undefined && init.body !== null;
   if (hasBody && !headers.has('Content-Type') && !(init.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
@@ -132,6 +154,32 @@ function normalizeAPIPath(path: string): string {
   const withoutQuery = withoutHash.split('?', 1)[0];
   if (withoutQuery.length > 1) return withoutQuery.replace(/\/+$/, '');
   return withoutQuery || '/';
+}
+
+function isTOTPProtectedPath(path: string): boolean {
+  if ([
+    '/api/certificates/preflight',
+    '/api/outbounds/import/preview',
+    '/api/outbounds/speedtest-all',
+    '/api/outbound-subscriptions/preview',
+  ].includes(path) || path.endsWith('/ping')) return false;
+  return path.startsWith('/api/xray/') ||
+    path.startsWith('/api/singbox/') ||
+    path.startsWith('/api/update') ||
+    path.startsWith('/api/certificates') ||
+    path.startsWith('/api/config-revisions/') ||
+    path === '/api/health-center/actions' ||
+    path.startsWith('/api/inbounds') ||
+    path.startsWith('/api/outbounds') ||
+    path.startsWith('/api/outbound-subscriptions') ||
+    path.startsWith('/api/routing-rules') ||
+    path === '/api/auth/password/change' ||
+    path === '/api/settings' ||
+    path === '/api/restart' ||
+    path === '/api/backups' ||
+    path.startsWith('/api/backups/') ||
+    path.startsWith('/api/sessions/') ||
+    path.startsWith('/api/operations/');
 }
 
 export function get<T>(path: string) {

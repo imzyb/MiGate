@@ -4,6 +4,43 @@ export interface Session {
   username: string;
   revoked: boolean;
   default_password: boolean;
+  totp_enabled?: boolean;
+}
+
+export interface MaintenanceOperation {
+  id: number;
+  type: string;
+  target?: string;
+  requested_by?: string;
+  status: string;
+  stage?: string;
+  progress: number;
+  detail?: string;
+  error_code?: string;
+  related_revision_id?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AuditEvent {
+  id: number;
+  actor: string;
+  action: string;
+  target?: string;
+  outcome: string;
+  request_id?: string;
+  error_code?: string;
+  detail?: string;
+  created_at: string;
+}
+
+export interface BackupArtifact {
+  id: number;
+  name: string;
+  size: number;
+  sha256: string;
+  status: string;
+  created_at: string;
 }
 
 export interface Client {
