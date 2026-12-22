@@ -185,7 +185,7 @@ func (s *countingSummaryStore) DeleteRoutingRule(ctx context.Context, id int64) 
 	return errors.New("not implemented")
 }
 
-func (s *countingSummaryStore) ReorderRoutingRules(ctx context.Context, ids []int64) error {
+func (s *countingSummaryStore) ReorderRoutingRules(ctx context.Context, ids []int64, expectedOrder ...int64) error {
 	return errors.New("not implemented")
 }
 

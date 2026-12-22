@@ -382,7 +382,7 @@ func TestBuildConfigWithOutboundsKeepsOrdinaryCatchAllOnProxy(t *testing.T) {
 		t.Fatalf("build config: %v", err)
 	}
 	userRules := userRoutingRulesForTest(config.Routing.Rules)
-	if len(userRules) != 1 || userRules[0].OutboundTag != "xray-out-1" || len(userRules[0].Domain) != 0 || len(userRules[0].IP) != 0 || userRules[0].Port != "" {
+	if len(userRules) != 1 || userRules[0].OutboundTag != "xray-out-1" || userRules[0].Network != "tcp,udp" || len(userRules[0].Domain) != 0 || len(userRules[0].IP) != 0 || userRules[0].Port != "" {
 		t.Fatalf("ordinary catch-all should remain routed to proxy outbound, got %+v", userRules)
 	}
 	for _, rule := range config.Routing.Rules {

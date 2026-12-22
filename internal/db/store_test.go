@@ -2803,6 +2803,27 @@ func TestStoreListRoutingRulesUsesIDForEqualSort(t *testing.T) {
 	if len(list) != 2 || list[0].ID != r1.ID || list[1].ID != r2.ID {
 		t.Fatalf("expected equal sort rules to be ordered by id [%d, %d], got %+v", r1.ID, r2.ID, list)
 	}
+
+	inserted, err := store.CreateRoutingRule(ctx, db.CreateRoutingRuleParams{OutboundID: 1, BeforeRuleID: r2.ID, Enabled: true})
+	if err != nil {
+		t.Fatalf("insert before second rule: %v", err)
+	}
+	if _, err := store.CreateRoutingRule(ctx, db.CreateRoutingRuleParams{OutboundID: 1, BeforeRuleID: 999, Enabled: true}); err != db.ErrRoutingOrderChanged {
+		t.Fatalf("missing insertion anchor should be a conflict, got %v", err)
+	}
+	if err := store.ReorderRoutingRules(ctx, []int64{r2.ID, inserted.ID, r1.ID}, r2.ID, inserted.ID, r1.ID); err != db.ErrRoutingOrderChanged {
+		t.Fatalf("stale rule order should be a conflict, got %v", err)
+	}
+	if err := store.ReorderRoutingRules(ctx, []int64{r1.ID, r1.ID, r2.ID}, r1.ID, inserted.ID, r2.ID); err != db.ErrInvalidRoutingOrder {
+		t.Fatalf("duplicate reorder ids should be invalid, got %v", err)
+	}
+	if err := store.ReorderRoutingRules(ctx, []int64{r1.ID, r2.ID}, r1.ID, inserted.ID, r2.ID); err != db.ErrInvalidRoutingOrder {
+		t.Fatalf("incomplete reorder ids should be invalid, got %v", err)
+	}
+	list, err = store.ListRoutingRules(ctx)
+	if err != nil || len(list) != 3 || list[0].ID != r1.ID || list[1].ID != inserted.ID || list[2].ID != r2.ID {
+		t.Fatalf("expected the restored order [%d %d %d], got %+v, %v", r1.ID, inserted.ID, r2.ID, list, err)
+	}
 }
 
 func TestStoreBlacklistAddAndCheck(t *testing.T) {

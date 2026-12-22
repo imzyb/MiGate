@@ -86,7 +86,7 @@ type Store interface {
 	CreateRoutingRule(ctx context.Context, params db.CreateRoutingRuleParams) (db.RoutingRule, error)
 	UpdateRoutingRule(ctx context.Context, id int64, params db.UpdateRoutingRuleParams) (db.RoutingRule, error)
 	DeleteRoutingRule(ctx context.Context, id int64) error
-	ReorderRoutingRules(ctx context.Context, ids []int64) error
+	ReorderRoutingRules(ctx context.Context, ids []int64, expectedOrder ...int64) error
 	CreateClient(ctx context.Context, params db.CreateClientParams) (db.Client, error)
 	DeleteInbound(ctx context.Context, id int64) error
 	DeleteClient(ctx context.Context, id int64) error

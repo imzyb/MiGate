@@ -63,6 +63,7 @@ type RoutingRule struct {
 	Domain      []string `json:"domain,omitempty"`
 	IP          []string `json:"ip,omitempty"`
 	Port        string   `json:"port,omitempty"`
+	Network     string   `json:"network,omitempty"`
 	Protocol    []string `json:"protocol,omitempty"`
 	OutboundTag string   `json:"outboundTag,omitempty"`
 	BalancerTag string   `json:"balancerTag,omitempty"`
@@ -158,6 +159,7 @@ func BuildConfigWithOutboundsOptions(inbounds []db.Inbound, outbounds []db.Outbo
 		inboundTagsByID := map[int64]string{}
 		inboundTagAliases := map[string]string{}
 		clientsByID := map[int64]db.Client{}
+		inboundTagsByClientID := map[int64]string{}
 		inboundProtocolsByClientID := map[int64]string{}
 		for _, inbound := range inbounds {
 			if !inbound.Enabled {
@@ -177,6 +179,7 @@ func BuildConfigWithOutboundsOptions(inbounds []db.Inbound, outbounds []db.Outbo
 					continue
 				}
 				clientsByID[client.ID] = client
+				inboundTagsByClientID[client.ID] = actualTag
 				inboundProtocolsByClientID[client.ID] = strings.ToLower(strings.TrimSpace(inbound.Protocol))
 			}
 		}
@@ -191,6 +194,9 @@ func BuildConfigWithOutboundsOptions(inbounds []db.Inbound, outbounds []db.Outbo
 			outbound, ok := db.ResolveRuleOutbound(rule, outbounds)
 			if !ok {
 				return Config{}, fmt.Errorf("routing rule %d targets missing outbound profile", rule.ID)
+			}
+			if !outbound.Enabled {
+				continue
 			}
 			if !db.OutboundSupportsCore(outbound, db.CoreXray) {
 				return Config{}, fmt.Errorf("routing rule %d targets outbound %q that does not support xray", rule.ID, outbound.Tag)
@@ -222,6 +228,13 @@ func BuildConfigWithOutboundsOptions(inbounds []db.Inbound, outbounds []db.Outbo
 					continue
 				}
 			}
+			if rule.ClientID > 0 {
+				tag := inboundTagsByClientID[rule.ClientID]
+				if len(xr.InboundTag) > 0 && xr.InboundTag[0] != tag {
+					continue
+				}
+				xr.InboundTag = []string{tag}
+			}
 			if rule.Domain != "" {
 				xr.Domain = splitRuleValues(rule.Domain)
 			}
@@ -230,6 +243,13 @@ func BuildConfigWithOutboundsOptions(inbounds []db.Inbound, outbounds []db.Outbo
 			}
 			if rule.Protocol != "" {
 				xr.Protocol = splitRuleValues(rule.Protocol)
+			}
+			if len(xr.InboundTag)+len(xr.User)+len(xr.Domain)+len(xr.IP)+len(xr.Protocol) == 0 {
+				if strings.TrimSpace(rule.Domain+rule.IP+rule.Protocol+rule.RuleSet) != "" {
+					continue
+				}
+				// Xray requires an effective match field on every rule.
+				xr.Network = "tcp,udp"
 			}
 			r.Rules = append(r.Rules, xr)
 		}
