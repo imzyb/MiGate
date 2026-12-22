@@ -5,12 +5,25 @@ type RefreshableQuery = {
 };
 
 export function refreshTopologyDependencies(queryClient: QueryClient) {
-  queryClient.invalidateQueries({ queryKey: ['inbounds'] });
-  queryClient.invalidateQueries({ queryKey: ['outbounds'] });
-  queryClient.invalidateQueries({ queryKey: ['routing-rules'] });
-  queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
-  invalidateTrafficV2Snapshot(queryClient);
-  invalidateTrafficV2Analytics(queryClient);
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['inbounds'] }),
+    queryClient.invalidateQueries({ queryKey: ['outbounds'] }),
+    queryClient.invalidateQueries({ queryKey: ['routing-rules'] }),
+    queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] }),
+    invalidateTrafficV2Snapshot(queryClient),
+    invalidateTrafficV2Analytics(queryClient),
+  ]);
+}
+
+export function refreshTopologyWriteDependencies(queryClient: QueryClient) {
+  return Promise.all([
+    refreshTopologyDependencies(queryClient),
+    invalidateQueryKeys(queryClient, [
+      ['config-revisions'],
+      ['xray', 'status'], ['xray', 'config-preview'], ['xray', 'diagnostics'],
+      ['singbox', 'status'], ['singbox', 'config-preview'], ['singbox', 'diagnostics'],
+    ]),
+  ]);
 }
 
 export function refreshOutboundDependencies(queryClient: QueryClient) {
@@ -19,7 +32,7 @@ export function refreshOutboundDependencies(queryClient: QueryClient) {
 }
 
 function invalidateQueryKeys(queryClient: QueryClient, keys: string[][]) {
-  keys.forEach((queryKey) => queryClient.invalidateQueries({ queryKey }));
+  return Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey })));
 }
 
 export function refreshSettingsDependencies(queryClient: QueryClient) {
@@ -42,6 +55,10 @@ export function refreshCoreHealthDependencies(queryClient: QueryClient) {
   invalidateQueryKeys(queryClient, [['health-center'], ['config-revisions'], ['xray', 'status'], ['singbox', 'status'], ['xray', 'diagnostics'], ['singbox', 'diagnostics']]);
 }
 
+export function refreshCoreRuntimeQueries(queryClient: QueryClient, core: 'xray' | 'singbox') {
+  return invalidateQueryKeys(queryClient, [[core, 'config'], [core, 'config-preview'], [core, 'diagnostics']]);
+}
+
 export function refreshSessionDependencies(queryClient: QueryClient) {
   invalidateQueryKeys(queryClient, [['sessions']]);
 }
@@ -55,11 +72,11 @@ export function refreshMaintenanceDependencies(queryClient: QueryClient) {
 }
 
 export function invalidateTrafficV2Snapshot(queryClient: QueryClient) {
-  queryClient.invalidateQueries({ queryKey: ['traffic-v2-snapshot'] });
+  return queryClient.invalidateQueries({ queryKey: ['traffic-v2-snapshot'] });
 }
 
 export function invalidateTrafficV2Analytics(queryClient: QueryClient) {
-  queryClient.invalidateQueries({ queryKey: ['traffic-v2-analytics'] });
+  return queryClient.invalidateQueries({ queryKey: ['traffic-v2-analytics'] });
 }
 
 export function refetchTopologyDependencies(queryClient: QueryClient) {

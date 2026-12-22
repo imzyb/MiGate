@@ -3,6 +3,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { CoreStatus } from '../api/types';
 import { ConfirmProvider, ToastProvider } from '../components/ui';
 import { I18nProvider } from '../lib/i18n';
 import CorePage, { configSyncReasonLabel, configSyncState, coreActionResult, coreDiagnosticActions, coreDiagnosticChecks, coreDiagnosticsSummary, coreHealthSummary, coreInstalledWithDiagnostics, coreListeningDiagnostics, corePortSummary, coreStatusMetrics, coreStatusRefetchInterval, coreUserSyncState, diagnosticSuggestionItems, diagnosticWarningLabel, formatDiagnosticAction, isCoreInstalled } from './CorePage';
@@ -550,6 +551,31 @@ describe('core service controls', () => {
     expect(document.body.textContent).toContain('第 1/3 次重试');
   });
 
+  it('refreshes a stale sing-box preview after the polled status reports an applied config', async () => {
+    apiMock.singboxConfigPreview.mockResolvedValueOnce({
+      config_path: '/etc/migate/cores/sing-box.json',
+      in_sync: false,
+      pending_apply: true,
+      pending_reason: 'disk_hash_mismatch',
+    } as Awaited<ReturnType<typeof apiMock.singboxConfigPreview>>);
+
+    const queryClient = renderCorePage('singbox');
+    await waitForText('配置等待同步');
+    expect(document.body.textContent).toContain('点击“立即同步”应用当前配置。');
+
+    await act(async () => {
+      queryClient.setQueryData<CoreStatus>(['singbox', 'status'], (status) => status && ({
+        ...status,
+        pending_apply: false,
+        last_applied_at: '2026-12-22T11:00:35Z',
+        apply_job: { id: 'job-s', core: 'sing-box', status: 'succeeded' },
+      }));
+    });
+
+    await waitForText('配置：已生效');
+    expect(document.body.textContent).not.toContain('配置等待同步');
+  });
+
   it('uses diagnostics installed state for operation controls when status is unknown', async () => {
     apiMock.xrayStatus.mockResolvedValueOnce({
       service: 'xray',
@@ -675,6 +701,7 @@ function renderCorePage(core: 'xray' | 'singbox') {
       ),
     ),
   );
+  return queryClient;
 }
 
 function renderNode(node: ReactNode) {

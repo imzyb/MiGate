@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { NavLink } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, ChevronDown, Download, FileText, Play, RefreshCw, RotateCcw, ShieldCheck, Square, Trash2, XCircle } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -8,7 +8,7 @@ import type { CoreActionResponse, CoreConfigPreview, CoreDiagnosticAction, CoreD
 import { Card, LoadingBlock, SpinnerButton, useConfirm, useToast } from '../components/ui';
 import { formatBytes, serviceLabel, versionLabel } from '../lib/format';
 import { useI18n } from '../lib/i18n';
-import { refreshQueries, refreshQuery } from '../lib/queryInvalidation';
+import { refreshCoreRuntimeQueries, refreshQueries, refreshQuery } from '../lib/queryInvalidation';
 import { usePageVisible } from '../lib/visibility';
 import { PageTitle } from './OverviewPage';
 
@@ -17,6 +17,7 @@ export default function CorePage({ core }: { core: 'xray' | 'singbox' }) {
   const { showToast } = useToast();
   const { text } = useI18n();
   const confirm = useConfirm();
+  const queryClient = useQueryClient();
   const label = core === 'xray' ? 'Xray' : 'Sing-box';
   const endpoints = core === 'xray'
     ? { status: api.xrayStatus, version: api.xrayVersion, config: api.xrayConfig, configPreview: api.xrayConfigPreview, diagnostics: api.xrayDiagnostics, logs: api.xrayLogs, validate: api.xrayValidate, apply: api.xrayApply, install: api.xrayInstall, uninstall: api.xrayUninstall, delete: api.xrayDelete, restart: api.xrayRestart, stop: api.xrayStop }
@@ -36,6 +37,12 @@ export default function CorePage({ core }: { core: 'xray' | 'singbox' }) {
   const configPreviewQuery = useQuery({ queryKey: [core, 'config-preview'], queryFn: endpoints.configPreview, staleTime: 60_000 });
   const diagnosticsQuery = useQuery({ queryKey: [core, 'diagnostics'], queryFn: endpoints.diagnostics, staleTime: 20_000 });
   const logsQuery = useQuery({ queryKey: [core, 'logs'], queryFn: endpoints.logs, enabled: false });
+  const { pending_apply: pendingApply, generated_hash: generatedHash, last_applied_at: lastAppliedAt, apply_job: applyJob } = statusQuery.data ?? {};
+  const completedJobId = applyJob?.status === 'succeeded' ? applyJob.id : undefined;
+  useEffect(() => {
+    if (!lastAppliedAt && !generatedHash && pendingApply === undefined && !completedJobId) return;
+    void refreshCoreRuntimeQueries(queryClient, core);
+  }, [core, queryClient, lastAppliedAt, generatedHash, pendingApply, completedJobId]);
   const validate = useMutation({
     mutationFn: endpoints.validate,
     onSuccess: (data) => {
@@ -541,7 +548,7 @@ export function coreUserSyncState(status?: CoreStatus, diagnostics?: CoreDiagnos
     return { key: 'needs_check', label: '需要检查', headline: '配置需要检查', detail: status?.pending_apply_detail || status?.pending_apply_error || preview?.detail || preview?.error || diagnostics?.config_error || '配置生成、校验或磁盘读取异常。', action: '查看问题详情，修复后再同步。', tone: 'error' };
   }
   if (status?.pending_apply || preview?.pending_apply) {
-    return { key: 'waiting', label: '等待同步', headline: '配置等待同步', detail: humanPendingReason(status?.pending_reason || preview?.pending_reason) || '有真实配置变化尚未应用。', action: '可以等待自动同步，或点击“立即同步”。', tone: 'warning' };
+    return { key: 'waiting', label: '等待同步', headline: '配置等待同步', detail: humanPendingReason(status?.pending_reason || preview?.pending_reason) || '有真实配置变化尚未应用。', action: '点击“立即同步”应用当前配置。', tone: 'warning' };
   }
   if (preview?.in_sync || diagnostics?.disk_generated_in_sync === true) {
     return { key: 'in_sync', label: '已生效', headline: '核心配置已生效', detail: '数据库生成配置、磁盘配置与已应用状态一致。', action: '无需处理。', tone: 'ok' };
