@@ -80,6 +80,17 @@ describe('SettingsPage simplified panel configuration', () => {
     expect(trustProxy.checked).toBe(true);
   });
 
+  it('places username, password, and TOTP controls in one account security section', async () => {
+    renderSettings();
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain('账户与安全'));
+    expect(document.body.textContent).toContain('登录账户');
+    expect(document.body.textContent).toContain('修改面板密码');
+    expect(document.body.textContent).toContain('双重验证');
+    expect(document.body.textContent).not.toContain('登录凭据');
+    expect(document.querySelectorAll('input[autocomplete="new-password"]')).toHaveLength(2);
+  });
+
   it('keeps secondary setting sections collapsed by default', async () => {
     renderSettings();
 

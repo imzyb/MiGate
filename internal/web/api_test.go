@@ -8523,8 +8523,8 @@ func TestSettingsPutUpdatesPanelConfig(t *testing.T) {
 	if saved["panel_username"] != "newadmin" {
 		t.Fatalf("expected panel_username=newadmin, got %v", saved["panel_username"])
 	}
-	if password, ok := saved["panel_password"].(string); !ok || !web.IsPanelPasswordHash(password) || !web.VerifyPanelPassword(password, "newpass") {
-		t.Fatalf("expected panel_password to be an Argon2id hash for newpass, got %v", saved["panel_password"])
+	if password, ok := saved["panel_password"].(string); !ok || !web.IsPanelPasswordHash(password) || !web.VerifyPanelPassword(password, "secret") {
+		t.Fatalf("settings update must preserve the existing password, got %v", saved["panel_password"])
 	}
 	if _, exists := saved["unknown_config_path"]; exists {
 		t.Fatalf("unknown config fields should not be saved, got %v", saved["unknown_config_path"])

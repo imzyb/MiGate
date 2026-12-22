@@ -40,8 +40,10 @@ export default function SettingsPage() {
   const [totpQR, setTotpQR] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [accountUsername, setAccountUsername] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [revokingSessionId, setRevokingSessionId] = useState<number | null>(null);
   const session = useQuery({ queryKey: ['session'], queryFn: api.session, staleTime: 5 * 60_000 });
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.settings, retry: false, staleTime: 60_000 });
@@ -86,6 +88,9 @@ export default function SettingsPage() {
   });
   const formValues = useMemo(() => settings.data ? { ...settings.data, public_host: publicHostInputValue(settings.data.public_host) } : {}, [settings.data]);
   const form = useForm<Settings>({ values: formValues });
+  useEffect(() => {
+    setAccountUsername(settings.data?.panel_username || '');
+  }, [settings.data?.panel_username]);
   const certDomain = form.watch('cert_domain') || cert.data?.domain || '';
   const certEmail = form.watch('cert_email') || cert.data?.email || '';
   const managedCertificates = certificates.data?.certificates || [];
@@ -134,7 +139,6 @@ export default function SettingsPage() {
     mutationFn: (values: Settings) => api.saveSettings(settingsPayload(settings.data, values)),
     onSuccess: () => {
       showToast(text('设置已保存，端口、数据库、基础路径或反向代理配置变更需要重启服务后生效'), 'success');
-      form.setValue('panel_password', '');
       refreshSettingsDependencies(queryClient);
     },
     onError: (error) => showToast(errorMessage(error, text('保存设置失败')), 'error'),
@@ -263,12 +267,16 @@ export default function SettingsPage() {
     setWatchUpdateStatus(true);
     refreshQueries([updateCheck, version, updateStatus]);
   };
+  const saveAccountUsername = async () => {
+    if (session.data?.totp_enabled && !(await confirm({ title: text('保存高风险设置？'), description: text('此操作需要 TOTP 验证。'), tone: 'danger' }))) return;
+    save.mutate(settingsPayload(settings.data, { panel_username: accountUsername.trim() }));
+  };
 
   if (settings.isLoading) return <LoadingBlock />;
 
   return (
     <div className="page-stack">
-      <PageTitle title={text('面板设置')} description={text('管理面板端口、路径、凭据、证书、服务状态、更新与活动会话。')} />
+      <PageTitle title={text('面板设置')} description={text('管理面板端口、路径、账户安全、证书、服务状态、更新与活动会话。')} />
       {session.data?.default_password ? (
         <Card className="border-red-200 bg-red-50 p-4 text-sm text-red-700">
           {text('当前仍在使用默认密码，请尽快修改面板密码。')}
@@ -276,7 +284,6 @@ export default function SettingsPage() {
       ) : null}
       <PanelSettingsCard
         form={form}
-        settings={settings.data}
         saving={save.isPending}
         restarting={restart.isPending}
         onSubmit={async (values) => { if (session.data?.totp_enabled && !(await confirm({ title: text('保存高风险设置？'), description: text('此操作需要 TOTP 验证。'), tone: 'danger' }))) return; save.mutate(values); }}
@@ -285,7 +292,20 @@ export default function SettingsPage() {
         text={text}
       />
       <Card className="p-5">
-        <h2 className="section-title">{text('双重验证')}</h2>
+        <h2 className="section-title">{text('账户与安全')}</h2>
+        <div className="mt-4 grid gap-3 border-b border-panel-line pb-4">
+          <h3 className="text-sm font-semibold">{text('登录账户')}</h3>
+          <Field label={text('用户名')}><input autoComplete="username" value={accountUsername} onChange={(event) => setAccountUsername(event.target.value)} /></Field>
+          <SpinnerButton className="btn secondary justify-self-start" loading={save.isPending} disabled={!accountUsername.trim() || accountUsername === (settings.data?.panel_username || '')} onClick={saveAccountUsername}>{text('保存用户名')}</SpinnerButton>
+        </div>
+        <div className="mt-4 grid gap-3 border-b border-panel-line pb-4">
+          <h3 className="text-sm font-semibold">{text('修改面板密码')}</h3>
+          <Field label={text('当前密码')}><input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></Field>
+          <Field label={text('新密码')}><input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></Field>
+          <Field label={text('确认新密码')}><input type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></Field>
+          <SpinnerButton className="btn secondary justify-self-start" loading={false} disabled={!currentPassword || newPassword.length < 12 || newPassword !== confirmPassword} onClick={async () => { if (!(await confirm({ title: text('修改面板密码？'), description: text('其他活动会话将退出登录。'), tone: 'danger' }))) return; try { await api.changePassword(currentPassword, newPassword); setCurrentPassword(''); setNewPassword(''); setConfirmPassword(''); showToast(text('密码已更新'), 'success'); void refreshSessionDependencies(queryClient); } catch (error) { showToast(errorMessage(error, text('密码更新失败')), 'error'); } }}>{text('更新密码')}</SpinnerButton>
+        </div>
+        <h3 className="mt-4 text-sm font-semibold">{text('双重验证')}</h3>
         <p className="mt-1 text-sm text-panel-muted">{text('使用验证器应用保护登录和高风险维护操作。')}</p>
         {totp.data?.enabled ? <div className="mt-4 grid gap-3">
           <p className="text-sm">{text('TOTP 已启用。恢复码只能使用一次，请妥善保存。')}</p>
@@ -299,12 +319,6 @@ export default function SettingsPage() {
           {totpSecret ? <><p className="break-all rounded bg-panel-soft p-3 font-mono text-sm">{totpSecret}</p>{totpQR ? <img src={totpQR} alt={text('TOTP 二维码')} className="h-56 w-56 rounded bg-white p-2" /> : null}<Field label={text('验证器验证码')}><input value={totpCode} onChange={(event) => setTotpCode(event.target.value)} inputMode="numeric" autoComplete="one-time-code" /></Field><SpinnerButton className="btn primary" loading={false} onClick={async () => { try { const result = await api.totpConfirm(totpCode); setRecoveryCodes(result.recovery_codes); setTotpSecret(''); setTotpURI(''); setTotpCode(''); setTOTPEnabled(true); await refreshQuery(totp); } catch (error) { showToast(errorMessage(error, text('TOTP 验证失败')), 'error'); } }}>{text('验证并启用')}</SpinnerButton></> : null}
         </div>}
         {recoveryCodes.length ? <div className="mt-4 rounded border border-amber-300 bg-amber-50 p-3 text-sm"><p>{text('请立即保存恢复码，离开页面后不会再次显示。')}</p><div className="mt-2 grid grid-cols-2 gap-1 font-mono">{recoveryCodes.map((code) => <span key={code}>{code}</span>)}</div></div> : null}
-        <div className="mt-5 grid gap-3 border-t border-panel-line pt-4">
-          <h3 className="text-sm font-semibold">{text('修改面板密码')}</h3>
-          <Field label={text('当前密码')}><input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></Field>
-          <Field label={text('新密码')}><input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></Field>
-          <SpinnerButton className="btn secondary justify-self-start" loading={false} disabled={!currentPassword || newPassword.length < 12} onClick={async () => { if (!(await confirm({ title: text('修改面板密码？'), description: text('其他活动会话将退出登录。'), tone: 'danger' }))) return; try { await api.changePassword(currentPassword, newPassword); setCurrentPassword(''); setNewPassword(''); showToast(text('密码已更新'), 'success'); void refreshSessionDependencies(queryClient); } catch (error) { showToast(errorMessage(error, text('密码更新失败')), 'error'); } }}>{text('更新密码')}</SpinnerButton>
-        </div>
       </Card>
       <Card className="p-5">
         <details className="settings-section-details">
@@ -477,8 +491,8 @@ export function settingsPayload(current: Settings | undefined, values: Settings)
   const payload: Settings = {
     ...current,
     ...values,
-    panel_password: values.panel_password || '',
   };
+  delete payload.panel_password;
   if (Object.prototype.hasOwnProperty.call(values, 'public_host')) {
     payload.public_host = buildPublicHost(payload.public_host, payload.web_base_path, payload.trust_proxy === true);
   }
@@ -520,12 +534,13 @@ export function buildPublicHost(value: string | undefined, webPath: string | und
 }
 
 export function certSettingsPayload(current: Settings | undefined, values: Settings): Settings {
-  return {
+  const payload: Settings = {
     ...current,
     cert_domain: values.cert_domain || '',
     cert_email: values.cert_email || '',
-    panel_password: '',
   };
+  delete payload.panel_password;
+  return payload;
 }
 
 export function certIssuePayload(values: Settings, current?: { domain?: string; email?: string }): { domain: string; email: string } {
@@ -606,7 +621,6 @@ type CertificateDetailWorkspace = 'details' | 'bindings' | 'history';
 
 function PanelSettingsCard({
   form,
-  settings,
   saving,
   restarting,
   onSubmit,
@@ -615,7 +629,6 @@ function PanelSettingsCard({
   text,
 }: {
   form: UseFormReturn<Settings>;
-  settings?: Settings;
   saving: boolean;
   restarting: boolean;
   onSubmit: (values: Settings) => void;
@@ -634,7 +647,7 @@ function PanelSettingsCard({
         <div className="panel-config-header">
           <div>
             <h2 className="section-title">{text('面板配置')}</h2>
-            <div className="mt-1 text-xs text-panel-muted">{text('配置管理面板访问入口、登录凭据和本地数据存储。')}</div>
+            <div className="mt-1 text-xs text-panel-muted">{text('配置管理面板访问入口和本地数据存储。')}</div>
           </div>
         </div>
 
@@ -657,14 +670,6 @@ function PanelSettingsCard({
                   <small>{text('启用后正确识别 HTTPS 代理并设置安全登录 Cookie。')}</small>
                 </span>
               </label>
-            </div>
-          </section>
-
-          <section className="panel-config-section">
-            <div className="panel-config-section-title">{text('登录凭据')}</div>
-            <div className="settings-field-grid">
-              <Field label={text('用户名')}><input {...form.register('panel_username')} /></Field>
-              <Field label={text('新密码')} help={settings?.has_password ? text('留空表示保留现有密码。') : undefined}><input type="password" autoComplete="new-password" {...form.register('panel_password')} /></Field>
             </div>
           </section>
 
