@@ -72,6 +72,12 @@ manually.
 Managed TLS certificates are stored in the application database with file
 assets under `/etc/migate/certs`.
 
+TOTP settings and one-time recovery-code hashes are stored in SQLite. The
+encrypted authenticator secret uses a separate key file at
+`/var/lib/migate/totp.key`, created with mode `0600`. Full MiGate backups include
+this key beside the database so a restored database can continue decrypting its
+TOTP secret. Recovery codes are only returned when first issued or regenerated.
+
 The certificate asset model records:
 
 - domains / SANs

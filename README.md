@@ -125,8 +125,10 @@ mg restore /var/lib/migate/backups/migate-backup-YYYYMMDD-HHMMSS.tar.gz
 ```
 
 `mg backup` includes `/etc/migate`, `/var/lib/migate/migate.db`, and
-`/var/lib/migate/versions.json` by default, and writes archives under
-`/var/lib/migate/backups`. The uninstaller asks which scope to use: panel only,
+`/var/lib/migate/versions.json` by default. CLI and WebUI backups also preserve
+`/var/lib/migate/totp.key` when TOTP has created the encryption key.
+Backups are written under `/var/lib/migate/backups`. The uninstaller asks
+which scope to use: panel only,
 panel plus managed cores, or full removal including config/data/logs. In
 non-interactive mode, `migate-install --uninstall --yes` maps to panel-only;
 pass `-- --with-cores --yes` or `-- --purge --yes` for broader removal.
