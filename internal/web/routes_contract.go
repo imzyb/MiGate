@@ -86,6 +86,7 @@ func routeTable() []Route {
 		route(http.MethodPost, "/api/auth/totp/recovery-codes/regenerate", AuthRequired, CSRFRequired, "totpRecoveryCodesHandler", func(d *routeDeps) http.HandlerFunc { return totpRecoveryCodesHandler(d.cfg) }),
 		route(http.MethodPost, "/api/auth/password/change", AuthRequired, CSRFRequired, "passwordChangeHandler", func(d *routeDeps) http.HandlerFunc { return passwordChangeHandler(d.cfg) }),
 		route(http.MethodGet, "/api/operations", AuthRequired, CSRFNotRequired, "operationsHandler", func(d *routeDeps) http.HandlerFunc { return operationsHandler(d.cfg) }),
+		route(http.MethodGet, "/api/activity", AuthRequired, CSRFNotRequired, "activityHandler", func(d *routeDeps) http.HandlerFunc { return activityHandler(d.cfg) }),
 		route(http.MethodGet, "/api/operations/", AuthRequired, CSRFNotRequired, "operationHandler", func(d *routeDeps) http.HandlerFunc { return operationHandler(d.cfg) }),
 		route(http.MethodPost, "/api/operations/", AuthRequired, CSRFRequired, "operationActionHandler", func(d *routeDeps) http.HandlerFunc { return operationActionHandler(d.cfg) }),
 		route(http.MethodGet, "/api/audit-events", AuthRequired, CSRFNotRequired, "auditEventsHandler", func(d *routeDeps) http.HandlerFunc { return auditEventsHandler(d.cfg) }),

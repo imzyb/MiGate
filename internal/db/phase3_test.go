@@ -2,9 +2,11 @@ package db_test
 
 import (
 	"context"
-	"github.com/imzyb/MiGate/internal/db"
+	"fmt"
 	"path/filepath"
 	"testing"
+
+	"github.com/imzyb/MiGate/internal/db"
 )
 
 func TestPhaseThreeSecurityAuditAndOperationPersistence(t *testing.T) {
@@ -81,5 +83,43 @@ func TestPhaseThreeSecurityAuditAndOperationPersistence(t *testing.T) {
 	copied, found, err := backup.GetTOTPSettings(ctx)
 	if err != nil || !found || copied.LastStep != 42 {
 		t.Fatalf("database backup lost state: %+v found=%v err=%v", copied, found, err)
+	}
+}
+
+func TestBackupArtifactsToTrimReturnsOldestArtifacts(t *testing.T) {
+	ctx := context.Background()
+	store, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for index := 0; index < 31; index++ {
+		name := fmt.Sprintf("backup-%02d.tar.gz", index)
+		if _, err := store.CreateBackupArtifact(ctx, name, filepath.Join("/backups", name), "hash", int64(index)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := store.BackupArtifactsToTrim(ctx, 30, "/backups/backup-00.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeDelete, err := store.ListBackupArtifacts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(beforeDelete) != 31 {
+		t.Fatalf("trim candidate query deleted artifact indexes prematurely: %d", len(beforeDelete))
+	}
+	for _, artifact := range removed {
+		if _, err := store.DeleteBackupArtifact(ctx, artifact.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := store.ListBackupArtifacts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 30 || len(removed) != 1 || removed[0].Path != "/backups/backup-01.tar.gz" {
+		t.Fatalf("unexpected backup retention result items=%d removed=%v", len(items), removed)
 	}
 }

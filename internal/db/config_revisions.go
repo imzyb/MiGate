@@ -109,6 +109,19 @@ func (s *Store) UpdateConfigRevision(ctx context.Context, id int64, status, deta
 	if err == nil && status == "applied" {
 		_, err = s.db.ExecContext(ctx, "UPDATE config_revisions SET status='superseded' WHERE status='applied' AND id<>?", id)
 	}
+	if err == nil && (status == "applied" || status == "failed" || status == "rolled_back" || status == "rollback_failed" || status == "interrupted") {
+		err = s.TrimConfigRevisions(ctx, 100)
+	}
+	return err
+}
+
+// TrimConfigRevisions bounds historical configuration records while preserving
+// versions that can still be used by an in-flight or rollback operation.
+func (s *Store) TrimConfigRevisions(ctx context.Context, limit int) error {
+	if limit <= 0 {
+		limit = 100
+	}
+	_, err := s.db.ExecContext(ctx, "DELETE FROM config_revisions WHERE status IN ('superseded','failed','rolled_back','rollback_failed','interrupted') AND id NOT IN (SELECT id FROM config_revisions WHERE status IN ('superseded','failed','rolled_back','rollback_failed','interrupted') ORDER BY created_at DESC, id DESC LIMIT ?) AND id NOT IN (SELECT MAX(crc.revision_id) FROM config_revision_cores crc JOIN config_revisions cr ON cr.id=crc.revision_id WHERE cr.status IN ('applied','superseded') AND crc.snapshot_path<>'' GROUP BY crc.core)", limit)
 	return err
 }
 func (s *Store) UpdateConfigRevisionCore(ctx context.Context, id int64, core, generated, validation, apply, verify, rollback, detail string) error {

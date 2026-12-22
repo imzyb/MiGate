@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -28,6 +29,8 @@ func snapshotRevisionInputs(ctx context.Context, cfg *routerConfig, revisionID i
 	if cfg == nil || cfg.store == nil || revisionID <= 0 {
 		return nil
 	}
+	cfg.revisionSnapshotMu.Lock()
+	defer cfg.revisionSnapshotMu.Unlock()
 	store, ok := cfg.store.(revisionSnapshotStore)
 	if !ok {
 		return nil
@@ -64,6 +67,8 @@ func saveRevisionAppliedConfig(ctx context.Context, cfg *routerConfig, revisionI
 	if revisionID <= 0 || cfg == nil || cfg.store == nil {
 		return nil
 	}
+	cfg.revisionSnapshotMu.Lock()
+	defer cfg.revisionSnapshotMu.Unlock()
 	store, ok := cfg.store.(revisionSnapshotStore)
 	if !ok {
 		return nil
@@ -101,6 +106,66 @@ func revisionBackupDir(cfg *routerConfig) string {
 		return cfg.revisionBackupDir
 	}
 	return paths.BackupDir
+}
+
+func cleanupConfigRevisionSnapshots(ctx context.Context, cfg *routerConfig) error {
+	if cfg == nil || cfg.store == nil {
+		return nil
+	}
+	cfg.revisionSnapshotMu.Lock()
+	defer cfg.revisionSnapshotMu.Unlock()
+	store, ok := cfg.store.(interface {
+		ListConfigRevisions(context.Context, int) ([]db.ConfigRevision, error)
+	})
+	if !ok {
+		return nil
+	}
+	revisions, err := store.ListConfigRevisions(ctx, 200)
+	if err != nil {
+		return err
+	}
+	keep := map[string]bool{}
+	for _, revision := range revisions {
+		for _, core := range revision.Cores {
+			if core.SnapshotPath != "" {
+				keep[filepath.Clean(core.SnapshotPath)] = true
+			}
+			if core.PreviousSnapshotPath != "" {
+				keep[filepath.Clean(core.PreviousSnapshotPath)] = true
+			}
+		}
+	}
+	root, err := filepath.Abs(filepath.Join(revisionBackupDir(cfg), "revisions"))
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		directory := filepath.Join(root, entry.Name())
+		files, err := os.ReadDir(directory)
+		if err != nil {
+			return err
+		}
+		for _, file := range files {
+			path := filepath.Join(directory, file.Name())
+			if !file.IsDir() && !keep[filepath.Clean(path)] {
+				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			}
+		}
+		_ = os.Remove(directory)
+	}
+	return nil
 }
 
 func writeSnapshot(path string, data []byte) error {
@@ -189,6 +254,11 @@ func restoreRevision(ctx context.Context, cfg *routerConfig, revisionID int64) (
 }
 
 func rollbackToRevision(ctx context.Context, cfg *routerConfig, targetID int64) (db.ConfigRevision, error) {
+	defer func() {
+		if err := cleanupConfigRevisionSnapshots(context.Background(), cfg); err != nil {
+			log.Printf("core apply: clean configuration snapshots failed: %v", err)
+		}
+	}()
 	if cfg == nil || cfg.store == nil {
 		return db.ConfigRevision{}, fmt.Errorf("store unavailable")
 	}

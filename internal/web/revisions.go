@@ -89,6 +89,16 @@ func recoverInterruptedRevisions(ctx context.Context, cfg *routerConfig) {
 			log.Printf("core apply: mark interrupted revisions failed: %v", err)
 		}
 	}
+	if retention, ok := cfg.store.(interface {
+		TrimConfigRevisions(context.Context, int) error
+	}); ok {
+		if err := retention.TrimConfigRevisions(ctx, 100); err != nil {
+			log.Printf("core apply: trim configuration revisions failed: %v", err)
+		}
+	}
+	if err := cleanupConfigRevisionSnapshots(ctx, cfg); err != nil {
+		log.Printf("core apply: clean configuration snapshots failed: %v", err)
+	}
 }
 func updateApplyRevision(ctx context.Context, cfg *routerConfig, id int64, core string, ok bool, hash, detail string) {
 	if id == 0 || cfg == nil || cfg.store == nil {
@@ -98,6 +108,11 @@ func updateApplyRevision(ctx context.Context, cfg *routerConfig, id int64, core 
 	if !exists {
 		return
 	}
+	defer func() {
+		if err := cleanupConfigRevisionSnapshots(context.Background(), cfg); err != nil {
+			log.Printf("core apply: clean configuration snapshots failed: %v", err)
+		}
+	}()
 	cores := strings.Split(core, ",")
 	if ok {
 		for _, item := range cores {

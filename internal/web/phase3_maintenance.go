@@ -4,11 +4,124 @@ import (
 	"context"
 	"encoding/csv"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/imzyb/MiGate/internal/db"
 )
+
+type activityItem struct {
+	kind      string
+	id        int64
+	createdAt string
+	status    string
+	item      any
+}
+
+func activityHandler(cfg *routerConfig) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w)
+			return
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if page < 1 {
+			page = 1
+		}
+		pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
+		if pageSize != 10 && pageSize != 25 && pageSize != 50 && pageSize != 100 {
+			pageSize = 25
+		}
+		filter := r.URL.Query().Get("filter")
+		if filter != "" && filter != "all" && filter != "running" && filter != "failed" && filter != "config" && filter != "audit" {
+			writeJSONError(w, http.StatusBadRequest, "invalid_activity_filter")
+			return
+		}
+		store, ok := phase3StoreFor(cfg)
+		if !ok {
+			writeJSON(w, http.StatusOK, map[string]any{"items": []any{}, "page": page, "page_size": pageSize, "total": 0, "total_pages": 0})
+			return
+		}
+		operations, err := store.ListMaintenanceOperations(r.Context(), maxActivityOperations)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "list_operations_failed")
+			return
+		}
+		auditEvents, err := store.ListAuditEvents(r.Context(), maxActivityAuditEvents)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "list_audit_events_failed")
+			return
+		}
+		items := make([]activityItem, 0, len(operations)+len(auditEvents)+100)
+		for _, item := range operations {
+			items = append(items, activityItem{kind: "task", id: item.ID, createdAt: item.CreatedAt, status: item.Status, item: item})
+		}
+		for _, item := range auditEvents {
+			items = append(items, activityItem{kind: "audit", id: item.ID, createdAt: item.CreatedAt, status: item.Outcome, item: item})
+		}
+		if revisions, ok := cfg.store.(revisionStore); ok {
+			configRevisions, err := revisions.ListConfigRevisions(r.Context(), 100)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "list_revisions_failed")
+				return
+			}
+			for _, item := range configRevisions {
+				items = append(items, activityItem{kind: "config", id: item.ID, createdAt: item.CreatedAt, status: item.Status, item: item})
+			}
+		}
+		items = filterActivityItems(items, filter)
+		sort.SliceStable(items, func(i, j int) bool {
+			if items[i].createdAt != items[j].createdAt {
+				return items[i].createdAt > items[j].createdAt
+			}
+			if items[i].id != items[j].id {
+				return items[i].id > items[j].id
+			}
+			return items[i].kind < items[j].kind
+		})
+		total := len(items)
+		totalPages := (total + pageSize - 1) / pageSize
+		if totalPages == 0 {
+			page = 1
+		} else if page > totalPages {
+			page = totalPages
+		}
+		start := (page - 1) * pageSize
+		end := start + pageSize
+		if start > total {
+			start = total
+		}
+		if end > total {
+			end = total
+		}
+		pageItems := make([]map[string]any, 0, end-start)
+		for _, item := range items[start:end] {
+			pageItems = append(pageItems, map[string]any{"kind": item.kind, "id": item.id, "created_at": item.createdAt, "status": item.status, "item": item.item})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": pageItems, "page": page, "page_size": pageSize, "total": total, "total_pages": totalPages})
+	}
+}
+
+const (
+	maxActivityOperations  = 1000
+	maxActivityAuditEvents = 5000
+)
+
+func filterActivityItems(items []activityItem, filter string) []activityItem {
+	if filter == "" || filter == "all" {
+		return items
+	}
+	filtered := make([]activityItem, 0, len(items))
+	for _, item := range items {
+		if (filter == "config" && item.kind == "config") || (filter == "audit" && item.kind == "audit") ||
+			(filter == "running" && item.kind != "audit" && (item.status == "queued" || item.status == "running" || item.status == "created" || item.status == "applying" || item.status == "rolling_back" || item.status == "retrying" || item.status == "pending")) ||
+			(filter == "failed" && (item.status == "failed" || item.status == "interrupted" || item.status == "rollback_failed" || item.status == "rolled_back" || item.status == "failure" || item.status == "rejected" || item.status == "error" || item.status == "denied")) {
+			filtered = append(filtered, item)
+		}
+	}
+	return filtered
+}
 
 func operationsHandler(cfg *routerConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -207,7 +320,11 @@ func auditEventExportHandler(cfg *routerConfig) http.HandlerFunc {
 			writeJSONError(w, 503, "audit_store_unavailable")
 			return
 		}
-		items, err := store.ListAuditEvents(r.Context(), 500)
+		limit := 500
+		if r.URL.Query().Get("all") == "true" {
+			limit = maxActivityAuditEvents
+		}
+		items, err := store.ListAuditEvents(r.Context(), limit)
 		if err != nil {
 			writeJSONError(w, 500, "list_audit_events_failed")
 			return

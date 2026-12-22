@@ -88,6 +88,8 @@ func indexExistingBackupArtifacts(ctx context.Context, cfg *routerConfig) {
 		return
 	}
 	cfg.backupIndexOnce.Do(func() {
+		cfg.maintenanceMu.Lock()
+		defer cfg.maintenanceMu.Unlock()
 		store, ok := phase3StoreFor(cfg)
 		if !ok {
 			return
@@ -128,7 +130,50 @@ func indexExistingBackupArtifacts(ctx context.Context, cfg *routerConfig) {
 			}
 			_, _ = store.CreateBackupArtifact(ctx, entry.Name(), path, hex.EncodeToString(hasher.Sum(nil)), size)
 		}
+		_ = trimBackupArtifactFiles(ctx, cfg, "")
 	})
+}
+
+func trimBackupArtifactFiles(ctx context.Context, cfg *routerConfig, protectedPath string) error {
+	store, ok := cfg.store.(interface {
+		BackupArtifactsToTrim(context.Context, int, string) ([]db.BackupArtifact, error)
+		DeleteBackupArtifact(context.Context, int64) (string, error)
+	})
+	if !ok {
+		return nil
+	}
+	paths, err := store.BackupArtifactsToTrim(ctx, 30, protectedPath)
+	if err != nil {
+		return err
+	}
+	root, err := filepath.Abs(revisionBackupDir(cfg))
+	if err != nil {
+		return err
+	}
+	for _, artifact := range paths {
+		absolutePath, err := filepath.Abs(artifact.Path)
+		if err != nil {
+			return err
+		}
+		relativePath, err := filepath.Rel(root, absolutePath)
+		if err != nil || relativePath == ".." || strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("backup artifact path is outside the backup directory")
+		}
+		if _, err := os.Lstat(absolutePath); err == nil {
+			if !isBackupArtifactPath(cfg, absolutePath) {
+				return fmt.Errorf("backup artifact path is not a regular file in the backup directory")
+			}
+			if err := os.Remove(absolutePath); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		if _, err := store.DeleteBackupArtifact(ctx, artifact.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 func runBackupOperation(ctx context.Context, cfg *routerConfig, id int64) {
 	cfg.maintenanceMu.Lock()
@@ -136,10 +181,14 @@ func runBackupOperation(ctx context.Context, cfg *routerConfig, id int64) {
 	runBackupOperationLocked(ctx, cfg, id)
 }
 
-func runBackupOperationLocked(ctx context.Context, cfg *routerConfig, id int64) {
+func runBackupOperationLocked(ctx context.Context, cfg *routerConfig, id int64, protectedPaths ...string) {
 	store, ok := phase3StoreFor(cfg)
 	if !ok {
 		return
+	}
+	protectedPath := ""
+	if len(protectedPaths) > 0 {
+		protectedPath = protectedPaths[0]
 	}
 	if err := os.MkdirAll(revisionBackupDir(cfg), 0700); err != nil {
 		_ = store.UpdateMaintenanceOperation(ctx, id, "failed", "creating", 0, err.Error(), "backup_dir_failed")
@@ -220,6 +269,10 @@ func runBackupOperationLocked(ctx context.Context, cfg *routerConfig, id int64) 
 	if _, err := store.CreateBackupArtifact(ctx, name, path, hex.EncodeToString(hasher.Sum(nil)), size); err != nil {
 		_ = os.Remove(path)
 		_ = store.UpdateMaintenanceOperation(ctx, id, "failed", "record", 0, err.Error(), "backup_record_failed")
+		return
+	}
+	if err := trimBackupArtifactFiles(ctx, cfg, protectedPath); err != nil {
+		_ = store.UpdateMaintenanceOperation(ctx, id, "succeeded", "completed", 100, name+"; retention cleanup failed: "+err.Error(), "backup_retention_failed")
 		return
 	}
 	_ = store.UpdateMaintenanceOperation(ctx, id, "succeeded", "completed", 100, name, "")
@@ -380,6 +433,8 @@ func backupChildrenHandler(cfg *routerConfig) http.HandlerFunc {
 				writeJSONError(w, 503, "backup_store_unavailable")
 				return
 			}
+			cfg.maintenanceMu.Lock()
+			defer cfg.maintenanceMu.Unlock()
 			_, path, err := store.GetBackupArtifact(r.Context(), id)
 			if err != nil {
 				writeJSONError(w, 404, "backup_not_found")
@@ -655,7 +710,7 @@ func runRestoreOperation(ctx context.Context, cfg *routerConfig, id int64, sourc
 		_ = store.UpdateMaintenanceOperation(ctx, id, "failed", "protecting", 0, err.Error(), "protection_backup_failed")
 		return
 	}
-	runBackupOperationLocked(ctx, cfg, protect.ID)
+	runBackupOperationLocked(ctx, cfg, protect.ID, source)
 	status, err := store.GetMaintenanceOperation(ctx, protect.ID)
 	if err != nil || status.Status != "succeeded" {
 		_ = store.UpdateMaintenanceOperation(ctx, id, "failed", "protecting", 0, "protective backup failed", "protection_backup_failed")

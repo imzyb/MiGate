@@ -300,6 +300,7 @@ type routerConfig struct {
 	operationMu         sync.Mutex
 	operationCancels    map[int64]context.CancelFunc
 	maintenanceMu       sync.Mutex
+	revisionSnapshotMu  sync.Mutex
 	backupIndexOnce     sync.Once
 	totpSetupMu         sync.Mutex
 	autoCoreApply       bool

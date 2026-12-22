@@ -56,6 +56,12 @@ type MaintenanceOperationParams struct {
 	RelatedRevisionID                                           int64
 }
 
+const (
+	maxAuditEventRetention           = 5000
+	maxMaintenanceOperationRetention = 1000
+	maxBackupArtifactRetention       = 30
+)
+
 func (s *Store) GetTOTPSettings(ctx context.Context) (TOTPSettings, bool, error) {
 	var item TOTPSettings
 	var enabled int
@@ -161,10 +167,13 @@ func (s *Store) CreateAuditEvent(ctx context.Context, p AuditEventParams) (Audit
 		return AuditEvent{}, err
 	}
 	id, err := r.LastInsertId()
+	if err == nil {
+		_, err = s.db.ExecContext(ctx, "DELETE FROM audit_events WHERE id NOT IN (SELECT id FROM audit_events ORDER BY created_at DESC, id DESC LIMIT ?)", maxAuditEventRetention)
+	}
 	return AuditEvent{ID: id, Actor: p.Actor, Action: p.Action, Target: p.Target, Outcome: p.Outcome, RequestID: p.RequestID, RelatedOperationID: p.RelatedOperationID, RelatedRevisionID: p.RelatedRevisionID, ErrorCode: p.ErrorCode, ClientIPHash: p.ClientIPHash, Detail: p.Detail, CreatedAt: now}, err
 }
 func (s *Store) ListAuditEvents(ctx context.Context, limit int) ([]AuditEvent, error) {
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 || limit > maxAuditEventRetention {
 		limit = 100
 	}
 	rows, err := s.db.QueryContext(ctx, "SELECT id,actor,action,target,outcome,request_id,related_operation_id,related_revision_id,error_code,client_ip_hash,detail,created_at FROM audit_events ORDER BY id DESC LIMIT ?", limit)
@@ -213,6 +222,12 @@ func (s *Store) UpdateMaintenanceOperation(ctx context.Context, id int64, status
 	if updated == 0 {
 		return sql.ErrNoRows
 	}
+	if cleanStatus == "succeeded" || cleanStatus == "failed" || cleanStatus == "cancelled" || cleanStatus == "interrupted" {
+		_, err = s.db.ExecContext(ctx, "DELETE FROM maintenance_operations WHERE status IN ('succeeded','failed','cancelled','interrupted') AND id NOT IN (SELECT id FROM maintenance_operations WHERE status IN ('succeeded','failed','cancelled','interrupted') ORDER BY COALESCE(finished_at, updated_at) DESC, id DESC LIMIT ?)", maxMaintenanceOperationRetention)
+		if err != nil {
+			return err
+		}
+	}
 	return nil
 }
 func (s *Store) GetMaintenanceOperation(ctx context.Context, id int64) (MaintenanceOperation, error) {
@@ -221,7 +236,7 @@ func (s *Store) GetMaintenanceOperation(ctx context.Context, id int64) (Maintena
 	return i, err
 }
 func (s *Store) ListMaintenanceOperations(ctx context.Context, limit int) ([]MaintenanceOperation, error) {
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 || limit > maxMaintenanceOperationRetention {
 		limit = 100
 	}
 	rows, err := s.db.QueryContext(ctx, "SELECT id,type,target,requested_by,status,stage,progress,detail,error_code,related_revision_id,retry_count,created_at,started_at,updated_at,finished_at FROM maintenance_operations ORDER BY id DESC LIMIT ?", limit)
@@ -243,6 +258,7 @@ func (s *Store) ListMaintenanceOperations(ctx context.Context, limit int) ([]Mai
 type BackupArtifact struct {
 	ID        int64  `json:"id"`
 	Name      string `json:"name"`
+	Path      string `json:"-"`
 	SizeBytes int64  `json:"size"`
 	SHA256    string `json:"sha256"`
 	Status    string `json:"status"`
@@ -256,10 +272,10 @@ func (s *Store) CreateBackupArtifact(ctx context.Context, name, path, sha string
 		return BackupArtifact{}, err
 	}
 	id, err := r.LastInsertId()
-	return BackupArtifact{ID: id, Name: name, SizeBytes: size, SHA256: sha, Status: "verified", CreatedAt: now}, err
+	return BackupArtifact{ID: id, Name: name, Path: path, SizeBytes: size, SHA256: sha, Status: "verified", CreatedAt: now}, err
 }
 func (s *Store) ListBackupArtifacts(ctx context.Context) ([]BackupArtifact, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id,name,size_bytes,sha256,status,created_at FROM backup_artifacts ORDER BY id DESC")
+	rows, err := s.db.QueryContext(ctx, "SELECT id,name,path,size_bytes,sha256,status,created_at FROM backup_artifacts ORDER BY id DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -267,17 +283,69 @@ func (s *Store) ListBackupArtifacts(ctx context.Context) ([]BackupArtifact, erro
 	items := []BackupArtifact{}
 	for rows.Next() {
 		var i BackupArtifact
-		if err := rows.Scan(&i.ID, &i.Name, &i.SizeBytes, &i.SHA256, &i.Status, &i.CreatedAt); err != nil {
+		if err := rows.Scan(&i.ID, &i.Name, &i.Path, &i.SizeBytes, &i.SHA256, &i.Status, &i.CreatedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
 	}
 	return items, rows.Err()
 }
+
+func (s *Store) BackupArtifactsToTrim(ctx context.Context, limit int, protectedPath string) ([]BackupArtifact, error) {
+	if limit <= 0 {
+		limit = maxBackupArtifactRetention
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	keepLimit := limit
+	if protectedPath != "" {
+		var protectedExists bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM backup_artifacts WHERE path=?)", protectedPath).Scan(&protectedExists); err != nil {
+			return nil, err
+		}
+		if protectedExists {
+			keepLimit--
+		}
+	}
+	query := "SELECT id,name,path,size_bytes,sha256,status,created_at FROM backup_artifacts WHERE id NOT IN (SELECT id FROM backup_artifacts ORDER BY id DESC LIMIT ?) ORDER BY id"
+	args := []any{keepLimit}
+	if protectedPath != "" {
+		query = "SELECT id,name,path,size_bytes,sha256,status,created_at FROM backup_artifacts WHERE path<>? AND id NOT IN (SELECT id FROM backup_artifacts WHERE path<>? ORDER BY id DESC LIMIT ?) ORDER BY id"
+		args = []any{protectedPath, protectedPath, keepLimit}
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	var artifacts []BackupArtifact
+	for rows.Next() {
+		var artifact BackupArtifact
+		if err := rows.Scan(&artifact.ID, &artifact.Name, &artifact.Path, &artifact.SizeBytes, &artifact.SHA256, &artifact.Status, &artifact.CreatedAt); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		artifacts = append(artifacts, artifact)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return artifacts, nil
+}
 func (s *Store) GetBackupArtifact(ctx context.Context, id int64) (BackupArtifact, string, error) {
 	var i BackupArtifact
 	var path string
 	err := s.db.QueryRowContext(ctx, "SELECT id,name,path,size_bytes,sha256,status,created_at FROM backup_artifacts WHERE id=?", id).Scan(&i.ID, &i.Name, &path, &i.SizeBytes, &i.SHA256, &i.Status, &i.CreatedAt)
+	i.Path = path
 	return i, path, err
 }
 
@@ -306,6 +374,9 @@ func (s *Store) RecoverStaleMaintenanceOperations(ctx context.Context, olderThan
 	}
 	cutoff := time.Now().UTC().Add(-olderThan).Format(time.RFC3339)
 	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := s.db.ExecContext(ctx, "UPDATE maintenance_operations SET status='interrupted', stage='interrupted', error_code=CASE WHEN error_code='' THEN 'operation_interrupted' ELSE error_code END, detail=CASE WHEN detail='' THEN 'operation was interrupted while the panel was unavailable' ELSE detail END, updated_at=?, finished_at=? WHERE status IN ('queued','running') AND updated_at<?", now, now, cutoff)
+	if _, err := s.db.ExecContext(ctx, "UPDATE maintenance_operations SET status='interrupted', stage='interrupted', error_code=CASE WHEN error_code='' THEN 'operation_interrupted' ELSE error_code END, detail=CASE WHEN detail='' THEN 'operation was interrupted while the panel was unavailable' ELSE detail END, updated_at=?, finished_at=? WHERE status IN ('queued','running') AND updated_at<?", now, now, cutoff); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, "DELETE FROM maintenance_operations WHERE status IN ('succeeded','failed','cancelled','interrupted') AND id NOT IN (SELECT id FROM maintenance_operations WHERE status IN ('succeeded','failed','cancelled','interrupted') ORDER BY COALESCE(finished_at, updated_at) DESC, id DESC LIMIT ?)", maxMaintenanceOperationRetention)
 	return err
 }
