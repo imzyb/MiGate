@@ -160,6 +160,9 @@
 .operations-filters { display: flex; flex-wrap: wrap; gap: 7px; }
 .operations-filters button { min-height: 44px; border: 1px solid rgb(var(--line)); border-radius: 8px; background: rgb(var(--surface)); padding: 0 12px; color: rgb(var(--muted)); font-size: 13px; font-weight: 600; }
 .operations-filters button:hover, .operations-filters button[aria-pressed='true'] { border-color: color-mix(in srgb, var(--ops-accent) 40%, rgb(var(--line))); background: color-mix(in srgb, var(--ops-accent) 8%, rgb(var(--surface))); color: var(--ops-accent); }
+.operations-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; color: rgb(var(--muted)); font-size: 13px; }
+.operations-pagination label { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; }
+.operations-pagination select { min-height: 36px; border: 1px solid rgb(var(--line)); border-radius: 7px; background: rgb(var(--surface)); padding: 0 8px; color: inherit; }
 .operations-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
 .operations-progress progress { width: min(160px, 52vw); height: 7px; accent-color: var(--ops-accent); }
 .operations-notice { display: flex; min-height: 64px; align-items: center; gap: 12px; margin: 0; padding: 12px 16px; color: rgb(var(--muted)); font-size: 13px; }

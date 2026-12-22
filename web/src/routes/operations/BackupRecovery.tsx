@@ -34,7 +34,7 @@ export default function BackupRecovery() {
       <header className="operations-section-heading">
         <div>
           <h2 className="operations-section-title">{text('系统备份')}</h2>
-          <p>{text('备份包含面板配置、数据库和版本信息。')}</p>
+          <p>{text('备份包含面板配置、数据库和版本信息。最多保留最近 30 份备份。')}</p>
         </div>
         <SpinnerButton className="btn primary" loading={create.isPending} onClick={async () => {
           if (await confirm({ title: text('创建系统备份？'), description: text('备份包含面板配置、数据库和版本信息。') })) create.mutate();

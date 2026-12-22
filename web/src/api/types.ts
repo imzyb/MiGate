@@ -22,6 +22,14 @@ export interface MaintenanceOperation {
   updated_at: string;
 }
 
+export interface ActivityPage<T = { kind: 'task'; id: number; created_at: string; status: string; item: MaintenanceOperation } | { kind: 'config'; id: number; created_at: string; status: string; item: ConfigRevision } | { kind: 'audit'; id: number; created_at: string; status: string; item: AuditEvent }> {
+  items: T[];
+  page: number;
+  page_size: number;
+  total: number;
+  total_pages: number;
+}
+
 export interface AuditEvent {
   id: number;
   actor: string;

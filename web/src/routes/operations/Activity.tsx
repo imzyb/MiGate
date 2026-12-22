@@ -50,39 +50,64 @@ function statusDisplay(status: string) {
   }
 }
 
-export function useOperationsActivity() {
-  const operations = useQuery({ queryKey: ['operations'], queryFn: api.operations, refetchInterval: 5000 });
-  const revisions = useQuery({ queryKey: ['config-revisions', 'operations'], queryFn: () => api.configRevisions(), refetchInterval: 5000 });
-  const audit = useQuery({ queryKey: ['audit-events'], queryFn: api.auditEvents, refetchInterval: 20_000 });
-  const entries: Entry[] = [
+export function useOperationsActivity(filter = 'all', page = 1, pageSize = 25) {
+  const activity = useQuery({ queryKey: ['activity', filter, page, pageSize], queryFn: () => api.activity(filter, page, pageSize), refetchInterval: 5000 });
+  const hasServerItems = Boolean(activity.data && Array.isArray(activity.data.items));
+  const operations = useQuery({ queryKey: ['operations'], queryFn: api.operations, refetchInterval: 5000, enabled: activity.isError });
+  const revisions = useQuery({ queryKey: ['config-revisions', 'operations'], queryFn: () => api.configRevisions(), refetchInterval: 5000, enabled: activity.isError });
+  const audit = useQuery({ queryKey: ['audit-events'], queryFn: api.auditEvents, refetchInterval: 20_000, enabled: activity.isError });
+  const useLegacySources = activity.isError || (!hasServerItems && [operations, revisions, audit].some((query) => query.data !== undefined));
+  const legacyEntries: Entry[] = [
     ...(operations.data ?? []).map((item) => ({ kind: 'task' as const, item })),
     ...(revisions.data ?? []).map((item) => ({ kind: 'config' as const, item })),
     ...(audit.data ?? []).map((item) => ({ kind: 'audit' as const, item })),
   ];
-  entries.sort((a, b) => (Date.parse(b.item.created_at) || 0) - (Date.parse(a.item.created_at) || 0) || b.item.id - a.item.id);
-  return { entries, queries: [operations, revisions, audit] };
+  legacyEntries.sort((a, b) => (Date.parse(b.item.created_at) || 0) - (Date.parse(a.item.created_at) || 0) || b.item.id - a.item.id);
+  const serverItems = activity.data && Array.isArray(activity.data.items) ? activity.data.items.map((item) => ({ kind: item.kind, item: item.item } as Entry)) : undefined;
+  const filteredEntries = legacyEntries.filter((entry) => filter === 'all' || filter === '' || (filter === 'config' && entry.kind === 'config') || (filter === 'audit' && entry.kind === 'audit') || (filter === 'running' && entry.kind !== 'audit' && statusDisplay(entryStatus(entry)).tone === 'warning') || (filter === 'failed' && statusDisplay(entryStatus(entry)).tone === 'error'));
+  const entries = serverItems ?? (useLegacySources ? filteredEntries.slice((page - 1) * pageSize, page * pageSize) : []);
+  const total = activity.data?.total ?? (useLegacySources ? filteredEntries.length : 0);
+  const totalPages = activity.data?.total_pages ?? Math.max(1, Math.ceil(total / pageSize));
+  const queries = useLegacySources ? [activity, operations, revisions, audit] : [activity];
+  return { entries, queries, page: activity.data?.page ?? page, pageSize, total, totalPages };
 }
 
 export function ActivityPage() {
-  const activity = useOperationsActivity();
-  return <ActivityList activity={activity} />;
+  const [params, setParams] = useSearchParams();
+  const filter = params.get('filter') || 'all';
+  const page = Math.max(1, Number(params.get('page') || 1));
+  const pageSizeValue = Number(params.get('page_size') || 25);
+  const pageSize = [10, 25, 50, 100].includes(pageSizeValue) ? pageSizeValue : 25;
+  const activity = useOperationsActivity(filter, page, pageSize);
+  const changePage = (nextPage: number) => {
+    const next = new URLSearchParams(params);
+    if (nextPage <= 1) next.delete('page'); else next.set('page', String(nextPage));
+    setParams(next);
+  };
+  const changePageSize = (nextSize: number) => {
+    const next = new URLSearchParams(params);
+    next.delete('page');
+    next.set('page_size', String(nextSize));
+    setParams(next);
+  };
+  return <ActivityList activity={activity} filter={filter} page={activity.page} pageSize={pageSize} onPageChange={changePage} onPageSizeChange={changePageSize} />;
 }
 
-export function ActivityList({ compact = false, activity }: { compact?: boolean; activity: ReturnType<typeof useOperationsActivity> }) {
+export function ActivityList({ compact = false, activity, filter = 'all', page = 1, pageSize = 25, onPageChange, onPageSizeChange }: { compact?: boolean; activity: ReturnType<typeof useOperationsActivity>; filter?: string; page?: number; pageSize?: number; onPageChange?: (page: number) => void; onPageSizeChange?: (pageSize: number) => void }) {
   const { text } = useI18n();
   const { showToast } = useToast();
   const [params, setParams] = useSearchParams();
-  const filter = compact ? 'all' : params.get('filter') || 'all';
+  const activeFilter = compact ? 'all' : filter;
   const selection = compact ? '' : params.get('entry');
   const entries = activity.entries.filter((entry) => {
-    if (filter === 'running') return entry.kind !== 'audit' && statusDisplay(entryStatus(entry)).tone === 'warning';
-    if (filter === 'failed') return statusDisplay(entryStatus(entry)).tone === 'error';
-    if (filter === 'config' || filter === 'audit') return entry.kind === filter;
+    if (activeFilter === 'running') return entry.kind !== 'audit' && statusDisplay(entryStatus(entry)).tone === 'warning';
+    if (activeFilter === 'failed') return statusDisplay(entryStatus(entry)).tone === 'error';
+    if (activeFilter === 'config' || activeFilter === 'audit') return entry.kind === activeFilter;
     return true;
   });
   const hasError = activity.queries.some((query) => query.isError);
   const loading = activity.queries.some((query) => query.isPending);
-  const exportAudit = useMutation({ mutationFn: api.exportAuditEvents, onError: () => showToast(text('审计记录导出失败'), 'error') });
+  const exportAudit = useMutation({ mutationFn: () => api.exportAuditEvents(), onError: () => showToast(text('审计记录导出失败'), 'error') });
 
   function selectEntry(key: string) {
     const next = new URLSearchParams(params);
@@ -94,7 +119,10 @@ export function ActivityList({ compact = false, activity }: { compact?: boolean;
   return (
     <section className="operations-stack operations-tight">
       <header className="operations-section-heading">
-        <h2 className="operations-section-title">{text(compact ? '最近活动' : '活动记录')}</h2>
+        <div>
+          <h2 className="operations-section-title">{text(compact ? '最近活动' : '活动记录')}</h2>
+          {!compact ? <p>{text('保留上限：审计记录 5,000 条，已结束任务 1,000 条，配置版本 100 条。')}</p> : null}
+        </div>
         {compact ? <Link className="operations-text-link" to="/operations/activity">{text('查看全部')} <ChevronRight aria-hidden="true" /></Link> : (
           <SpinnerButton className="btn secondary" loading={exportAudit.isPending} onClick={() => exportAudit.mutate()}>
             <Download className="h-4 w-4" aria-hidden="true" /> {text('导出审计 CSV')}
@@ -104,7 +132,13 @@ export function ActivityList({ compact = false, activity }: { compact?: boolean;
       {!compact ? (
         <div className="operations-filters" role="group" aria-label={text('活动筛选')}>
           {filters.map(([key, label]) => (
-            <button key={key} aria-pressed={filter === key} onClick={() => setParams(key === 'all' ? {} : { filter: key })}>{text(label)}</button>
+            <button key={key} aria-pressed={activeFilter === key} onClick={() => {
+              const next = new URLSearchParams(params);
+              next.delete('page');
+              next.delete('entry');
+              if (key === 'all') next.delete('filter'); else next.set('filter', key);
+              setParams(next);
+            }}>{text(label)}</button>
           ))}
         </div>
       ) : null}
@@ -129,6 +163,13 @@ export function ActivityList({ compact = false, activity }: { compact?: boolean;
           );
         }) : !hasError ? <Notice loading={loading} empty="没有符合条件的活动" /> : null}
       </div>
+      {!compact && onPageChange && onPageSizeChange ? <div className="operations-pagination">
+        <label>{text('每页')} <select value={pageSize} onChange={(event) => onPageSizeChange(Number(event.target.value))}><option value="10">10</option><option value="25">25</option><option value="50">50</option><option value="100">100</option></select></label>
+        <span>{text('共')} {activity.total} {text('条')}</span>
+        <button className="btn secondary" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>{text('上一页')}</button>
+        <span>{page} / {Math.max(1, activity.totalPages)}</span>
+        <button className="btn secondary" disabled={page >= activity.totalPages} onClick={() => onPageChange(page + 1)}>{text('下一页')}</button>
+      </div> : null}
     </section>
   );
 }

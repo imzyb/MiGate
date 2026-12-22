@@ -24,6 +24,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(session), { headers: { 'content-type': 'application/json' } })));
   vi.spyOn(api, 'backups').mockResolvedValue([sampleBackup]);
   vi.spyOn(api, 'operations').mockResolvedValue([]);
+  vi.spyOn(api, 'activity').mockRejectedValue(new Error('paged activity stub unavailable'));
   vi.spyOn(api, 'configRevisions').mockResolvedValue([]);
   vi.spyOn(api, 'auditEvents').mockResolvedValue([]);
   vi.spyOn(api, 'xrayStatus').mockResolvedValue({ service: 'xray', status: 'running', installed: true });
@@ -43,7 +44,7 @@ afterEach(() => {
 
 function CurrentRoute() {
   const location = useLocation();
-  return <output data-route={location.pathname + location.search} />;
+  return <output data-route={location.pathname + location.search + location.hash} />;
 }
 
 async function render(path: string) {
@@ -85,8 +86,8 @@ describe('Operations Center', () => {
     vi.mocked(api.xrayDiagnostics).mockResolvedValue({ ...diagnostics, config_valid: false, config_error: 'configuration invalid' });
     await render('/health-center');
     await waitForRoute('/operations');
-    await click('查看诊断', 'a');
-    await waitForRoute('/operations/core/xray?view=diagnostics');
+    await click('高级详情');
+    await waitForRoute('/operations?view=diagnostics');
     await waitFor(() => expect(container?.querySelector('.core-diagnostics-card')?.textContent).toContain('configuration invalid'));
   });
 
@@ -94,7 +95,7 @@ describe('Operations Center', () => {
     const preview = vi.spyOn(api, 'previewRestore').mockResolvedValue({ backup: sampleBackup, entries: ['etc/migate/panel.json'], restorable: true });
     const restore = vi.spyOn(api, 'restoreBackup').mockResolvedValue({ operation_id: 9 });
     await render('/maintenance');
-    await waitForRoute('/operations/backups');
+    await waitForRoute('/operations/core/xray#backups');
     const backup = await waitFor(() => {
       const row = container?.querySelector<HTMLButtonElement>('.operations-entry-trigger');
       expect(row?.textContent).toContain(sampleBackup.name);
@@ -117,6 +118,7 @@ describe('Operations Center', () => {
       return { operation_id: 8 };
     });
     await render('/operations/backups');
+    await waitForRoute('/operations/core/xray#backups');
     await click('创建备份');
     await click('确认');
     await waitForRoute('/operations/activity?entry=task-8');
@@ -132,6 +134,15 @@ describe('Operations Center', () => {
     const titles = () => [...container!.querySelectorAll('.operations-entry-trigger strong')].map((node) => node.textContent);
     await waitFor(() => expect(titles()).toEqual(['登录面板', '创建备份', '配置变更']));
     await click('失败', '.operations-filters button');
-    expect(titles()).toEqual(['登录面板', '配置变更']);
+    await waitFor(() => expect(titles()).toEqual(['登录面板', '配置变更']));
+  });
+
+  it('requests the selected activity page and resets the page when filtering', async () => {
+    const activity = vi.spyOn(api, 'activity').mockResolvedValue({ items: [], page: 2, page_size: 25, total: 63, total_pages: 3 });
+    await render('/operations/activity?page=2&page_size=25');
+    await waitFor(() => expect(activity).toHaveBeenCalledWith('all', 2, 25));
+    await click('失败', '.operations-filters button');
+    await waitForRoute('/operations/activity?page_size=25&filter=failed');
+    await waitFor(() => expect(activity).toHaveBeenCalledWith('failed', 1, 25));
   });
 });

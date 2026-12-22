@@ -1,9 +1,10 @@
 import { apiText, get, post } from './client';
-import type { AuditEvent, BackupArtifact, MaintenanceOperation } from './types';
+import type { ActivityPage, AuditEvent, BackupArtifact, MaintenanceOperation } from './types';
 
 const confirmedSystemAction = { confirm: true, allow_system_changes: true };
 
 export const maintenanceAPI = {
+	activity: (filter: string, page: number, pageSize: number) => get<ActivityPage>(`/api/activity?filter=\${encodeURIComponent(filter)}&page=\${page}&page_size=\${pageSize}`),
   operations: () => get<MaintenanceOperation[]>('/api/operations'),
   auditEvents: () => get<AuditEvent[]>('/api/audit-events'),
   backups: () => get<BackupArtifact[]>('/api/backups'),
@@ -15,7 +16,7 @@ export const maintenanceAPI = {
   retryOperation: (id: number) => post<{ operation_id: number }>('/api/operations/' + id + '/retry', confirmedSystemAction),
   cancelOperation: (id: number) => post<{ operation_id: number; status: string }>('/api/operations/' + id + '/cancel', confirmedSystemAction),
   exportAuditEvents: async () => {
-    const csv = await apiText('/api/audit-events/export');
+    const csv = await apiText('/api/audit-events/export?all=true');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
     link.href = url;

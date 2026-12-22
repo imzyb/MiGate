@@ -38,7 +38,7 @@ export default function App() {
                   <Route path="core/xray" element={<Navigate to="/operations/core/xray" replace />} />
                   <Route path="core/singbox" element={<Navigate to="/operations/core/singbox" replace />} />
                   <Route path="health-center" element={<Navigate to="/operations" replace />} />
-                  <Route path="maintenance" element={<Navigate to="/operations/backups" replace />} />
+                  <Route path="maintenance" element={<Navigate to="/operations/core/xray#backups" replace />} />
                   <Route path="xray" element={<Navigate to="/operations/core/xray" replace />} />
                   <Route path="singbox" element={<Navigate to="/operations/core/singbox" replace />} />
                   <Route path="settings" element={<SettingsPage />} />
