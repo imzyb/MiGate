@@ -145,13 +145,23 @@ describe('api client', () => {
   it('unwraps routing rule save responses', async () => {
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       expect(init?.method).toBe('POST');
-      return new Response(JSON.stringify({ rule: { id: 3, inbound_tag: 'edge', outbound_tag: 'direct', enabled: true }, xray: { status: 'applied' } }), { status: 201, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({
+        rule: { id: 3, inbound_tag: 'edge', outbound_tag: 'direct', enabled: true },
+        config_changed: true,
+        pending_apply: true,
+        pending_cores: ['xray'],
+        auto_apply: { xray: { id: 'job-1', status: 'queued' } },
+      }), { status: 201, headers: { 'content-type': 'application/json' } });
     });
     vi.stubGlobal('fetch', fetchMock);
     await expect(api.createRoutingRule({ inbound_tag: 'edge', outbound_tag: 'direct', enabled: true })).resolves.toMatchObject({
       id: 3,
       inbound_tag: 'edge',
       outbound_tag: 'direct',
+      config_changed: true,
+      pending_apply: true,
+      pending_cores: ['xray'],
+      auto_apply: { xray: { id: 'job-1', status: 'queued' } },
     });
     vi.unstubAllGlobals();
   });

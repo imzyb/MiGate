@@ -391,6 +391,12 @@ export interface CoreActionResponse {
 
 export interface SingboxWriteResponse {
   applied?: boolean;
+  config_changed?: boolean;
+  changed_cores?: string[];
+  pending_apply?: boolean;
+  pending_cores?: string[];
+  auto_apply?: Record<string, CoreApplyJobStatus>;
+  auto_apply_error?: Record<string, { error?: string; detail?: string }>;
   error?: string;
   detail?: string;
   warnings?: string[];

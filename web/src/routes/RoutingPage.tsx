@@ -67,7 +67,7 @@ export default function RoutingPage() {
     onError: (error) => showToast(errorMessage(error, text('更新路由规则失败')), 'error'),
   });
   const reorder = useMutation({
-    mutationFn: api.reorderRoutingRules,
+    mutationFn: (ids: number[]) => api.reorderRoutingRules(ids),
     onSuccess: (response) => {
       if (!showCoreApplyWarning(response, '规则已保存，但核心配置未生效', showToast, text)) {
         showToast(text('路由顺序已保存'), 'success');
@@ -907,14 +907,14 @@ export function outboundSelectionOptions(outbounds: Outbound[], proxyLookup = ne
     });
 }
 
-function requiredRouteCores(inbounds: Inbound[], inboundID: number, inboundTag: string, clientID: number) {
+export function requiredRouteCores(inbounds: Inbound[], inboundID: number, inboundTag: string, clientID: number) {
   if (clientID > 0) {
     const found = findClientById(inbounds, clientID);
     return found ? [inboundCore(found.inbound)] : [];
   }
   const lookup = buildInboundLookup(inbounds);
   const selected = inboundID > 0 ? inbounds.find((inbound) => inbound.id === inboundID) : inboundTag ? lookup.get(inboundTag) : undefined;
-  const sourceInbounds = selected ? [selected] : inboundTag ? [] : inbounds;
+  const sourceInbounds = selected ? [selected] : inboundID > 0 || inboundTag ? [] : inbounds;
   return Array.from(new Set(sourceInbounds.map(inboundCore)));
 }
 
