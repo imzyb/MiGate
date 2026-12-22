@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { NavLink } from 'react-router-dom';
+import { Link, NavLink, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, ChevronDown, Download, FileText, Play, RefreshCw, RotateCcw, ShieldCheck, Square, Trash2, XCircle } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { getAPIErrorMessage } from '../api/client';
@@ -8,41 +8,62 @@ import type { CoreActionResponse, CoreConfigPreview, CoreDiagnosticAction, CoreD
 import { Card, LoadingBlock, SpinnerButton, useConfirm, useToast } from '../components/ui';
 import { formatBytes, serviceLabel, versionLabel } from '../lib/format';
 import { useI18n } from '../lib/i18n';
-import { refreshCoreRuntimeQueries, refreshQueries, refreshQuery } from '../lib/queryInvalidation';
+import { refreshConfigRevisionHistory, refreshCoreRuntimeQueries, refreshQueries, refreshQuery } from '../lib/queryInvalidation';
 import { usePageVisible } from '../lib/visibility';
-import { PageTitle } from './OverviewPage';
+import { Notice } from './operations/shared';
 
-export default function CorePage({ core }: { core: 'xray' | 'singbox' }) {
+type CoreKey = 'xray' | 'singbox';
+
+export function useCoreRuntime(core: CoreKey, applyPollingUntil = 0) {
   const visible = usePageVisible();
+  const queryClient = useQueryClient();
+  const status = useQuery({
+    queryKey: [core, 'status'],
+    queryFn: core === 'xray' ? api.xrayStatus : api.singboxStatus,
+    refetchInterval: (query) => {
+      if (!visible) return false;
+      const applyRunning = coreApplyJobInProgress(query.state.data?.apply_job?.status) || Date.now() < applyPollingUntil;
+      return applyRunning ? 1500 : coreStatusRefetchInterval(true);
+    },
+    staleTime: 10_000,
+  });
+  const diagnostics = useQuery({
+    queryKey: [core, 'diagnostics'],
+    queryFn: core === 'xray' ? api.xrayDiagnostics : api.singboxDiagnostics,
+    staleTime: 20_000,
+    refetchInterval: visible ? 20_000 : false,
+  });
+  const { pending_apply: pendingApply, generated_hash: generatedHash, last_applied_at: lastAppliedAt, apply_job: applyJob } = status.data ?? {};
+  const completedJobId = applyJob && !coreApplyJobInProgress(applyJob.status) ? applyJob.id : undefined;
+  useEffect(() => {
+    if (!lastAppliedAt && !generatedHash && pendingApply === undefined && !completedJobId) return;
+    void refreshCoreRuntimeQueries(queryClient, core);
+    if (completedJobId) void refreshConfigRevisionHistory(queryClient);
+  }, [core, queryClient, lastAppliedAt, generatedHash, pendingApply, completedJobId]);
+  return { status, diagnostics };
+}
+
+export default function CorePage({ core }: { core: CoreKey }) {
   const { showToast } = useToast();
   const { text } = useI18n();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
   const label = core === 'xray' ? 'Xray' : 'Sing-box';
   const endpoints = core === 'xray'
-    ? { status: api.xrayStatus, version: api.xrayVersion, config: api.xrayConfig, configPreview: api.xrayConfigPreview, diagnostics: api.xrayDiagnostics, logs: api.xrayLogs, validate: api.xrayValidate, apply: api.xrayApply, install: api.xrayInstall, uninstall: api.xrayUninstall, delete: api.xrayDelete, restart: api.xrayRestart, stop: api.xrayStop }
-    : { status: api.singboxStatus, version: api.singboxVersion, config: api.singboxConfig, configPreview: api.singboxConfigPreview, diagnostics: api.singboxDiagnostics, logs: api.singboxLogs, validate: api.singboxValidate, apply: api.singboxApply, install: api.singboxInstall, uninstall: api.singboxUninstall, delete: api.singboxDelete, restart: api.singboxRestart, stop: api.singboxStop };
+    ? { version: api.xrayVersion, config: api.xrayConfig, configPreview: api.xrayConfigPreview, logs: api.xrayLogs, validate: api.xrayValidate, apply: api.xrayApply, install: api.xrayInstall, uninstall: api.xrayUninstall, delete: api.xrayDelete, restart: api.xrayRestart, stop: api.xrayStop }
+    : { version: api.singboxVersion, config: api.singboxConfig, configPreview: api.singboxConfigPreview, logs: api.singboxLogs, validate: api.singboxValidate, apply: api.singboxApply, install: api.singboxInstall, uninstall: api.singboxUninstall, delete: api.singboxDelete, restart: api.singboxRestart, stop: api.singboxStop };
   const [lastResult, setLastResult] = useState<{ ok: boolean; message: string; detail?: string } | null>(null);
-  const [applyPollingUntil, setApplyPollingUntil] = useState<number>(0);
+  const [submittedJob, setSubmittedJob] = useState<string>();
+  const [applyPollingUntil, setApplyPollingUntil] = useState(0);
   const [showAdvancedMaintenance, setShowAdvancedMaintenance] = useState(false);
-  const [showRawDiagnostics, setShowRawDiagnostics] = useState(false);
-  const statusQuery = useQuery({ queryKey: [core, 'status'], queryFn: endpoints.status, refetchInterval: (query) => {
-    const current = query.state.data as CoreStatus | undefined;
-    const applyRunning = coreApplyJobInProgress(current?.apply_job?.status) || Date.now() < applyPollingUntil;
-    if (!visible) return false;
-    return applyRunning ? 1500 : coreStatusRefetchInterval(true);
-  }, staleTime: 10_000 });
+  const [params, setParams] = useSearchParams();
+  const showRawDiagnostics = params.get('view') === 'diagnostics';
+  const { status: statusQuery, diagnostics: diagnosticsQuery } = useCoreRuntime(core, applyPollingUntil);
   const versionQuery = useQuery({ queryKey: [core, 'version'], queryFn: endpoints.version, retry: false, staleTime: 10 * 60_000 });
-  const configQuery = useQuery({ queryKey: [core, 'config'], queryFn: endpoints.config, staleTime: 60_000 });
+  const configQuery = useQuery({ queryKey: [core, 'config'], queryFn: endpoints.config, staleTime: 60_000, enabled: showRawDiagnostics });
   const configPreviewQuery = useQuery({ queryKey: [core, 'config-preview'], queryFn: endpoints.configPreview, staleTime: 60_000 });
-  const diagnosticsQuery = useQuery({ queryKey: [core, 'diagnostics'], queryFn: endpoints.diagnostics, staleTime: 20_000 });
   const logsQuery = useQuery({ queryKey: [core, 'logs'], queryFn: endpoints.logs, enabled: false });
-  const { pending_apply: pendingApply, generated_hash: generatedHash, last_applied_at: lastAppliedAt, apply_job: applyJob } = statusQuery.data ?? {};
-  const completedJobId = applyJob?.status === 'succeeded' ? applyJob.id : undefined;
-  useEffect(() => {
-    if (!lastAppliedAt && !generatedHash && pendingApply === undefined && !completedJobId) return;
-    void refreshCoreRuntimeQueries(queryClient, core);
-  }, [core, queryClient, lastAppliedAt, generatedHash, pendingApply, completedJobId]);
+  const applyJob = statusQuery.data?.apply_job;
   const validate = useMutation({
     mutationFn: endpoints.validate,
     onSuccess: (data) => {
@@ -58,72 +79,36 @@ export default function CorePage({ core }: { core: 'xray' | 'singbox' }) {
   });
   const apply = useMutation({
     mutationFn: endpoints.apply,
+    onMutate: () => { setSubmittedJob(undefined); setLastResult(null); },
     onSuccess: (data) => {
       const result = coreActionResult(data, `${label} 配置已应用`);
       setLastResult({ ok: result.ok, message: result.message, detail: result.detail });
       showToast(text(result.message), result.tone || (result.ok ? 'success' : 'error'));
+      setSubmittedJob(data.apply_job?.id);
       if (data.accepted || coreApplyJobInProgress(data.apply_job?.status)) {
         setApplyPollingUntil(Date.now() + 30_000);
       }
       refreshQuery(statusQuery);
       refreshQuery(diagnosticsQuery);
+      void refreshConfigRevisionHistory(queryClient);
       if (result.ok) {
-        refreshQueries([configQuery, configPreviewQuery]);
+        refreshQuery(configPreviewQuery);
+        if (showRawDiagnostics) refreshQuery(configQuery);
       }
     },
     onError: (error) => setActionError(error, `${label} 应用失败`, setLastResult, showToast),
   });
-  const install = useMutation({
-    mutationFn: endpoints.install,
-    onSuccess: (data) => {
-      const result = coreActionResult(data, `${label} 安装命令已执行`);
+  const maintenance = useMutation({
+    mutationFn: (input: { run: () => Promise<CoreActionResponse>; success: string; failure: string }) => input.run(),
+    onMutate: () => { setSubmittedJob(undefined); setLastResult(null); },
+    onSuccess: (data, input) => {
+      const result = coreActionResult(data, input.success);
       setLastResult({ ok: result.ok, message: result.message, detail: result.detail });
-      showToast(text(result.message), result.ok ? 'success' : 'error');
-      refreshQueries([statusQuery, versionQuery, diagnosticsQuery]);
+      showToast(text(result.message), result.tone || (result.ok ? 'success' : 'error'));
+      refreshQueries([statusQuery, versionQuery, diagnosticsQuery, configPreviewQuery]);
     },
-    onError: (error) => setActionError(error, `${label} 安装失败`, setLastResult, showToast),
+    onError: (error, input) => setActionError(error, input.failure, setLastResult, showToast),
   });
-  const uninstall = useMutation({
-    mutationFn: endpoints.uninstall,
-    onSuccess: (data) => {
-      const result = coreActionResult(data, `${label} 取消托管命令已执行`);
-      setLastResult({ ok: result.ok, message: result.message, detail: result.detail });
-      showToast(text(result.message), result.ok ? 'success' : 'error');
-      refreshQueries([statusQuery, versionQuery, diagnosticsQuery]);
-    },
-    onError: (error) => setActionError(error, `${label} 取消托管失败`, setLastResult, showToast),
-  });
-  const deleteCore = useMutation({
-    mutationFn: endpoints.delete,
-    onSuccess: (data) => {
-      const result = coreActionResult(data, `${label} 删除命令已执行`);
-      setLastResult({ ok: result.ok, message: result.message, detail: result.detail });
-      showToast(text(result.message), result.ok ? 'success' : 'error');
-      refreshQueries([statusQuery, versionQuery, diagnosticsQuery]);
-    },
-    onError: (error) => setActionError(error, `${label} 删除失败`, setLastResult, showToast),
-  });
-  const restart = useMutation({
-    mutationFn: endpoints.restart,
-    onSuccess: (data) => {
-      const result = coreActionResult(data, `${label} 已重启`);
-      setLastResult({ ok: result.ok, message: result.message, detail: result.detail });
-      showToast(text(result.message), result.ok ? 'success' : 'error');
-      refreshQueries([statusQuery, versionQuery, diagnosticsQuery]);
-    },
-    onError: (error) => setActionError(error, `${label} 重启失败`, setLastResult, showToast),
-  });
-  const stop = useMutation({
-    mutationFn: endpoints.stop,
-    onSuccess: (data) => {
-      const result = coreActionResult(data, `${label} 已停止`);
-      setLastResult({ ok: result.ok, message: result.message, detail: result.detail });
-      showToast(text(result.message), result.ok ? 'success' : 'error');
-      refreshQueries([statusQuery, versionQuery, diagnosticsQuery]);
-    },
-    onError: (error) => setActionError(error, `${label} 停止失败`, setLastResult, showToast),
-  });
-  if (statusQuery.isLoading) return <LoadingBlock />;
   const status = statusQuery.data;
   const diagnostics = diagnosticsQuery.data;
   const installed = coreInstalledWithDiagnostics(status, diagnostics);
@@ -132,96 +117,133 @@ export default function CorePage({ core }: { core: 'xray' | 'singbox' }) {
   const health = coreHealthSummary(status, diagnostics, configPreview, diagnosticsQuery.isLoading, diagnosticsQuery.error, configPreviewQuery.isLoading, configPreviewQuery.error);
   const userSync = coreUserSyncState(status, diagnostics, configPreview, configPreviewQuery.isLoading, configPreviewQuery.error);
   const applyButtonLabel = coreApplyButtonLabel(userSync);
+  const applying = coreApplyJobInProgress(applyJob?.status) || Boolean(submittedJob && applyJob?.id !== submittedJob && Date.now() < applyPollingUntil);
+  const busy = validate.isPending || apply.isPending || maintenance.isPending || applying;
+  const currentJob = submittedJob && applyJob?.id === submittedJob ? applyJob : undefined;
+  const result = currentJob?.status === 'failed' || currentJob?.status === 'succeeded'
+    ? { ok: currentJob.status === 'succeeded', message: currentJob.status === 'succeeded' ? `${label} 配置已应用` : `${label} 应用失败`, detail: currentJob.detail || currentJob.error }
+    : lastResult;
+  const installAction = (
+    <SpinnerButton
+      className={installed ? 'btn secondary' : 'btn primary'}
+      loading={maintenance.isPending && maintenance.variables?.run === endpoints.install}
+      disabled={busy}
+      onClick={async () => {
+        if (await confirm({
+          title: text(`${installActionLabel} ${label}？`),
+          description: text(installed ? '该操作会重新执行安装脚本，通常用于升级或修复当前核心。' : '该操作会执行系统安装命令。'),
+        })) maintenance.mutate({ run: endpoints.install, success: `${label} 安装命令已执行`, failure: `${label} 安装失败` });
+      }}
+    ><Download className="h-4 w-4" /> {text(installActionLabel)}</SpinnerButton>
+  );
+  const configActions = (
+    <>
+      <SpinnerButton className="btn primary" loading={apply.isPending || applying} disabled={busy || !installed} onClick={async () => {
+        if (await confirm({ title: text(`${applyButtonLabel} ${label} 配置？`), description: text('该操作会重新生成并应用核心配置。') })) apply.mutate();
+      }}><Play className="h-4 w-4" /> {text(applying ? '正在同步' : applyButtonLabel)}</SpinnerButton>
+      <SpinnerButton className="btn secondary" loading={maintenance.isPending && maintenance.variables?.run === endpoints.restart} disabled={busy || !installed} onClick={async () => {
+        if (await confirm({ title: text(`重启 ${label} 核心？`), description: text('systemd 将重启该核心服务，现有连接会短暂中断。') })) {
+          maintenance.mutate({ run: endpoints.restart, success: `${label} 已重启`, failure: `${label} 重启失败` });
+        }
+      }}><RotateCcw className="h-4 w-4" /> {text('重启核心')}</SpinnerButton>
+    </>
+  );
   return (
     <div className={`page-stack core-page core-page-${core}`}>
-      <PageTitle
-        title={text(`${label} 核心管理`)}
-        description={text('集中处理运行状态、配置同步、端口监听和核心维护。')}
-      />
-      <div className="core-switch-tabs" aria-label={text('核心切换')}>
-        <NavLink to="/core/xray" className={({ isActive }) => `core-switch-tab${isActive ? ' core-switch-tab-active' : ''}`}>Xray</NavLink>
-        <NavLink to="/core/singbox" className={({ isActive }) => `core-switch-tab${isActive ? ' core-switch-tab-active' : ''}`}>Sing-box</NavLink>
-      </div>
-      <CoreOverview label={label} status={status} diagnostics={diagnostics} preview={configPreview} fallbackVersion={versionQuery.data?.version} health={health} text={text} />
-      <Card className="core-card core-operations-card p-5">
-        <div className="core-card-header mb-4 flex items-start justify-between gap-3">
-          <div>
-            <h2 className="section-title">{text('主操作')}</h2>
-            <p className="mt-1 text-sm text-panel-muted">{text(health.nextAction)}</p>
-          </div>
-          <StatusPill tone={health.tone} label={text(health.label)} />
-        </div>
-        <div className="core-action-groups">
-          <div className="core-action-group">
-            <div className="core-action-group-title">{text('常用')}</div>
+      <header className="operations-section-heading core-page-heading">
+        <h2 className="operations-section-title">{text(`${label} 核心管理`)}</h2>
+        <nav className="core-switch-tabs" aria-label={text('核心切换')}>
+          <NavLink to="/operations/core/xray" className={({ isActive }) => `core-switch-tab${isActive ? ' core-switch-tab-active' : ''}`}>Xray</NavLink>
+          <NavLink to="/operations/core/singbox" className={({ isActive }) => `core-switch-tab${isActive ? ' core-switch-tab-active' : ''}`}>Sing-box</NavLink>
+        </nav>
+      </header>
+      {statusQuery.isLoading ? <LoadingBlock /> : statusQuery.isError && !status ? (
+        <div className="operations-surface"><Notice error="核心状态加载失败" retry={() => refreshQueries([statusQuery, diagnosticsQuery])} /></div>
+      ) : <>
+        <CoreOverview status={status} diagnostics={diagnostics} preview={configPreview} fallbackVersion={versionQuery.data?.version} health={health} text={text}>
+          <div className="operations-core-actions">
+            <div>
+              <h3>{text('主操作')}</h3>
+              {health.tone !== 'ok' ? <p>{text(health.nextAction)}</p> : null}
+            </div>
             <div className="core-action-row">
-              <button className="btn secondary" onClick={() => refreshQueries([statusQuery, versionQuery, diagnosticsQuery, configPreviewQuery])}><RefreshCw className="h-4 w-4" /> {text('刷新')}</button>
-              <SpinnerButton className="btn secondary" loading={validate.isPending} onClick={() => validate.mutate()}><ShieldCheck className="h-4 w-4" /> {text('生成校验')}</SpinnerButton>
-              <SpinnerButton className="btn primary" loading={apply.isPending} onClick={async () => (await confirm({ title: text(`${applyButtonLabel} ${label} 配置？`), description: text('该操作会重新生成并应用核心配置。') })) && apply.mutate()}><Play className="h-4 w-4" /> {text(applyButtonLabel)}</SpinnerButton>
+              {installed || diagnosticsQuery.isPending ? configActions : installAction}
+              <button className="btn secondary" aria-expanded={showRawDiagnostics} onClick={() => setParams(showRawDiagnostics ? {} : { view: 'diagnostics' }, { replace: true })}>{text('高级详情')}</button>
             </div>
           </div>
-          <div className="core-action-group">
-            <div className="core-action-group-title">{text('维护')}</div>
-            <div className="core-action-row">
-              <SpinnerButton className="btn secondary" loading={restart.isPending} disabled={!installed} title={text(installed ? '重启核心' : '核心未安装')} onClick={async () => installed && (await confirm({ title: text(`重启 ${label} 核心？`), description: text('该操作会通过 systemd 重启核心服务。') })) && restart.mutate()}><RotateCcw className="h-4 w-4" /> {text('重启核心')}</SpinnerButton>
-              <button className="btn secondary" onClick={() => setShowAdvancedMaintenance((value) => !value)}>{text('高级维护')}</button>
-            </div>
-          </div>
-          {showAdvancedMaintenance ? (
-            <div className="core-action-group core-action-group-danger">
-              <div className="core-action-group-title">{text('危险')}</div>
-              <div className="core-action-row">
-                <SpinnerButton className="btn secondary" loading={install.isPending} onClick={async () => (await confirm({ title: text(`${installActionLabel} ${label}？`), description: text(installed ? '该操作会重新执行安装脚本，通常用于升级或修复当前核心。' : '该操作会执行系统安装命令。') })) && install.mutate()}><Download className="h-4 w-4" /> {text(installActionLabel)}</SpinnerButton>
-                <SpinnerButton className="btn danger ghost-danger" loading={stop.isPending} disabled={!installed} title={text(installed ? '停止核心' : '核心未安装')} onClick={async () => installed && (await confirm({ title: text(`停止 ${label} 核心？`), description: text('该操作会停止核心服务，入站连接会中断。'), tone: 'danger' })) && stop.mutate()}><Square className="h-4 w-4" /> {text('停止核心')}</SpinnerButton>
-                <SpinnerButton className="btn danger ghost-danger" loading={uninstall.isPending} disabled={!installed} title={text(installed ? '取消托管核心' : '核心未安装')} onClick={async () => installed && (await confirm({ title: text(`取消托管 ${label} 核心？`), description: text('该操作会停止并移除 MiGate 管理的 systemd 服务，保留核心二进制和配置。'), tone: 'danger' })) && uninstall.mutate()}><Trash2 className="h-4 w-4" /> {text('取消托管核心')}</SpinnerButton>
-                <SpinnerButton className="btn danger ghost-danger" loading={deleteCore.isPending} disabled={!installed} title={text(installed ? '删除核心' : '核心未安装')} onClick={async () => installed && (await confirm({ title: text(`删除 ${label} 核心？`), description: text('该操作会停止服务并删除核心二进制，保留标准配置文件。'), tone: 'danger' })) && deleteCore.mutate()}><Trash2 className="h-4 w-4" /> {text('删除核心')}</SpinnerButton>
+        </CoreOverview>
+        {result ? (
+          <Card role="status" className={`core-card core-result-card p-4 ${result.ok ? 'border-emerald-200 bg-emerald-50' : 'border-red-200 bg-red-50'}`}>
+            <div className={`flex items-start gap-3 text-sm ${result.ok ? 'text-emerald-800' : 'text-red-700'}`}>
+              {result.ok ? <CheckCircle2 className="mt-0.5 h-4 w-4" /> : <XCircle className="mt-0.5 h-4 w-4" />}
+              <div className="min-w-0">
+                <div className="font-medium">{text(result.message)}</div>
+                {result.detail ? <pre className="mt-2 whitespace-pre-wrap break-words text-xs leading-5">{result.detail}</pre> : null}
               </div>
             </div>
-          ) : null}
+          </Card>
+        ) : null}
+        {showRawDiagnostics ? <CoreDiagnosticsPanel diagnostics={diagnostics} loading={diagnosticsQuery.isLoading} error={diagnosticsQuery.error} onRefresh={() => refreshQuery(diagnosticsQuery)} text={text} /> : null}
+        <div className="operations-core-checks">
+          <CoreConfigSync preview={configPreview} loading={configPreviewQuery.isLoading} error={configPreviewQuery.error} onRefresh={() => refreshQueries([configQuery, configPreviewQuery])} text={text} />
+          <CorePortDiagnostics status={status} diagnostics={diagnostics} text={text} />
         </div>
-      </Card>
-      {lastResult ? (
-        <Card className={`core-card core-result-card p-4 ${lastResult.ok ? 'border-emerald-200 bg-emerald-50' : 'border-red-200 bg-red-50'}`}>
-          <div className={`flex items-start gap-3 text-sm ${lastResult.ok ? 'text-emerald-800' : 'text-red-700'}`}>
-            {lastResult.ok ? <CheckCircle2 className="mt-0.5 h-4 w-4" /> : <XCircle className="mt-0.5 h-4 w-4" />}
-            <div className="min-w-0">
-              <div className="font-medium">{text(lastResult.message)}</div>
-              {lastResult.detail ? <pre className="mt-2 whitespace-pre-wrap break-words text-xs leading-5">{lastResult.detail}</pre> : null}
-            </div>
+        {showRawDiagnostics ? (
+          <>
+            {status?.commands_executed?.length ? (
+              <Card className="core-card p-5">
+                <h2 className="section-title mb-3">{text('最近命令')}</h2>
+                <pre className="code-block core-code-block">{status.commands_executed.join('\n')}</pre>
+              </Card>
+            ) : null}
+            <CoreDisclosure title={text('配置预览')} icon={<FileText className="h-4 w-4" />} action={<button className="btn secondary h-8" onClick={() => refreshQueries([configQuery, configPreviewQuery])}>{text('刷新配置')}</button>}>
+              <pre className="code-block core-code-block">{JSON.stringify(configQuery.data || {}, null, 2)}</pre>
+            </CoreDisclosure>
+            <CoreDisclosure title={text('最近日志')} icon={<FileText className="h-4 w-4" />} action={<button className="btn secondary h-8" onClick={() => refreshQuery(logsQuery)}>{text('加载日志')}</button>}>
+              <pre className="code-block core-code-block">{formatLogs(logsQuery.data, text('点击“加载日志”查看最近日志。'))}</pre>
+            </CoreDisclosure>
+          </>
+        ) : null}
+        <Card className="operations-core-maintenance p-4">
+          <div className="operations-section-heading">
+            <button className="btn secondary" aria-expanded={showAdvancedMaintenance} onClick={() => setShowAdvancedMaintenance((value) => !value)}>{text('高级维护')}</button>
+            <Link className="operations-text-link" to="/operations/activity?filter=config">{text('查看配置变更')}</Link>
           </div>
-        </Card>
-      ) : null}
-      <CoreConfigSync preview={configPreview} loading={configPreviewQuery.isLoading} error={configPreviewQuery.error} onRefresh={() => refreshQueries([configQuery, configPreviewQuery])} text={text} />
-      <CorePortDiagnostics status={status} diagnostics={diagnostics} text={text} />
-      <button className="btn secondary" onClick={() => setShowRawDiagnostics((value) => !value)}>{text('高级详情')}</button>
-      {showRawDiagnostics ? (
-        <>
-          {status?.commands_executed?.length ? (
-            <Card className="core-card p-5">
-              <h2 className="section-title mb-3">{text('最近命令')}</h2>
-              <pre className="code-block core-code-block">{status.commands_executed.join('\n')}</pre>
-            </Card>
+          {showAdvancedMaintenance ? (
+            <div className="core-action-row mt-3">
+              <SpinnerButton className="btn secondary" loading={validate.isPending} disabled={busy} onClick={() => { setSubmittedJob(undefined); validate.mutate(); }}><ShieldCheck className="h-4 w-4" /> {text('生成校验')}</SpinnerButton>
+              <button className="btn secondary" onClick={() => refreshQueries([statusQuery, versionQuery, diagnosticsQuery, configPreviewQuery])}><RefreshCw className="h-4 w-4" /> {text('刷新')}</button>
+              {installed ? installAction : null}
+              <SpinnerButton className="btn danger ghost-danger" loading={maintenance.isPending && maintenance.variables?.run === endpoints.stop} disabled={busy || !installed} onClick={async () => {
+                if (await confirm({ title: text(`停止 ${label} 核心？`), description: text('该操作会停止核心服务，入站连接会中断。'), tone: 'danger' })) {
+                  maintenance.mutate({ run: endpoints.stop, success: `${label} 已停止`, failure: `${label} 停止失败` });
+                }
+              }}><Square className="h-4 w-4" /> {text('停止核心')}</SpinnerButton>
+              <SpinnerButton className="btn danger ghost-danger" loading={maintenance.isPending && maintenance.variables?.run === endpoints.uninstall} disabled={busy || !installed} onClick={async () => {
+                if (await confirm({ title: text(`取消托管 ${label} 核心？`), description: text('该操作会停止并移除 MiGate 管理的 systemd 服务，保留核心二进制和配置。'), tone: 'danger' })) {
+                  maintenance.mutate({ run: endpoints.uninstall, success: `${label} 取消托管命令已执行`, failure: `${label} 取消托管失败` });
+                }
+              }}><Trash2 className="h-4 w-4" /> {text('取消托管核心')}</SpinnerButton>
+              <SpinnerButton className="btn danger ghost-danger" loading={maintenance.isPending && maintenance.variables?.run === endpoints.delete} disabled={busy || !installed} onClick={async () => {
+                if (await confirm({ title: text(`删除 ${label} 核心？`), description: text('该操作会停止服务并删除核心二进制，保留标准配置文件。'), tone: 'danger' })) {
+                  maintenance.mutate({ run: endpoints.delete, success: `${label} 删除命令已执行`, failure: `${label} 删除失败` });
+                }
+              }}><Trash2 className="h-4 w-4" /> {text('删除核心')}</SpinnerButton>
+            </div>
           ) : null}
-          <CoreDiagnosticsPanel diagnostics={diagnostics} loading={diagnosticsQuery.isLoading} error={diagnosticsQuery.error} onRefresh={() => refreshQuery(diagnosticsQuery)} text={text} />
-          <CoreDisclosure title={text('配置预览')} icon={<FileText className="h-4 w-4" />} action={<button className="btn secondary h-8" onClick={() => refreshQueries([configQuery, configPreviewQuery])}>{text('刷新配置')}</button>}>
-            <pre className="code-block core-code-block">{JSON.stringify(configQuery.data || {}, null, 2)}</pre>
-          </CoreDisclosure>
-          <CoreDisclosure title={text('最近日志')} icon={<FileText className="h-4 w-4" />} action={<button className="btn secondary h-8" onClick={() => refreshQuery(logsQuery)}>{text('加载日志')}</button>}>
-            <pre className="code-block core-code-block">{formatLogs(logsQuery.data, text('点击“加载日志”查看最近日志。'))}</pre>
-          </CoreDisclosure>
-        </>
-      ) : null}
+        </Card>
+      </>}
     </div>
   );
 }
 
-function CoreOverview({ label, status, diagnostics, preview, fallbackVersion, health, text }: { label: string; status?: CoreStatus; diagnostics?: CoreDiagnostics; preview?: CoreConfigPreview; fallbackVersion?: string; health: CoreHealthSummary; text: (value: string) => string }) {
+function CoreOverview({ status, diagnostics, preview, fallbackVersion, health, text, children }: { children: ReactNode; status?: CoreStatus; diagnostics?: CoreDiagnostics; preview?: CoreConfigPreview; fallbackVersion?: string; health: CoreHealthSummary; text: (value: string) => string }) {
   const installed = coreInstalledWithDiagnostics(status, diagnostics);
   const ports = coreListeningDiagnostics(status, diagnostics);
   const listeningCount = ports.filter((port) => port.listening).length;
   const missingCount = ports.filter((port) => !port.listening).length;
   const managed = status?.managed ?? diagnostics?.managed;
-  const serviceStatus = status?.status || diagnostics?.service_status;
+  const serviceStatus = status?.status && status.status !== 'unknown' ? status.status : diagnostics?.service_status;
   const configPath = status?.config_path || diagnostics?.config_path || preview?.config_path || '-';
   const userSync = coreUserSyncState(status, diagnostics, preview);
   const applyJob = status?.apply_job;
@@ -237,7 +259,6 @@ function CoreOverview({ label, status, diagnostics, preview, fallbackVersion, he
         <div className="core-overview-status">
           {health.tone === 'ok' ? <CheckCircle2 className="h-5 w-5" /> : <AlertTriangle className="h-5 w-5" />}
           <div className="min-w-0">
-            <div className="core-overview-label">{text(label)}</div>
             <h2>{text(health.headline)}</h2>
             <p>{text(health.detail)}</p>
           </div>
@@ -266,24 +287,27 @@ function CoreOverview({ label, status, diagnostics, preview, fallbackVersion, he
         {missingCount ? <StatusPill tone="warning" label={text(`未监听 ${missingCount} 个端口`)} /> : null}
         {applyJob && coreApplyJobInProgress(applyJob.status) ? <StatusPill tone="warning" label={text(`应用进行中：${applyJobStatusLabel(applyJob.status)}`)} /> : null}
       </div>
-      <div className="core-overview-path">
-        <span>{text('配置路径')}</span>
-        <code>{configPath}</code>
-      </div>
-      <div className="mt-4 rounded-lg border border-panel-line bg-panel-soft p-3 text-sm">
-        <div className="font-medium text-panel-text">{text(userSync.action)}</div>
-        <div className="mt-1 text-panel-muted">{text(userSync.detail)}</div>
-      </div>
+      {children}
       <details className="core-details mt-3">
-        <summary><span>{text('高级详情')}</span><ChevronDown className="h-4 w-4" /></summary>
-        <div className="core-details-body grid gap-2 text-sm text-panel-muted">
-          {status?.pending_reason ? <div>{text(`待应用原因：${status.pending_reason}`)}</div> : null}
-          {status?.pending_updated_at ? <div>{text(`待应用时间：${status.pending_updated_at}`)}</div> : null}
-          {status?.pending_apply_error ? <div>{text(`待应用错误：${status.pending_apply_error}`)}{status.pending_apply_detail ? ` · ${text(status.pending_apply_detail)}` : ''}</div> : null}
-          {status?.generated_hash ? <div>generated_hash: <code>{status.generated_hash}</code></div> : null}
-          {status?.applied_config_hash ? <div>applied_hash: <code>{status.applied_config_hash}</code></div> : null}
-          {preview?.disk?.hash ? <div>disk_hash: <code>{preview.disk.hash}</code></div> : null}
-          {applyJob ? <div>{text(`应用任务：${applyJobStatusLabel(applyJob.status)}`)}{applyJob.retry_count ? ` · retry ${applyJob.retry_count}/${applyJob.max_retries || 0}` : ''}{applyJob.message ? ` · ${text(applyJob.message)}` : ''}{applyJob.error ? ` · ${text(applyJob.error)}` : ''}{applyJob.detail ? ` · ${text(applyJob.detail)}` : ''}</div> : null}
+        <summary><span>{text('运行细节')}</span><ChevronDown className="h-4 w-4" /></summary>
+        <div className="core-details-body">
+          <div className="core-overview-path">
+            <span>{text('配置路径')}</span>
+            <code>{configPath}</code>
+          </div>
+          <div className="mt-4 rounded-lg border border-panel-line bg-panel-soft p-3 text-sm">
+            <div className="font-medium text-panel-text">{text(userSync.action)}</div>
+            <div className="mt-1 text-panel-muted">{text(userSync.detail)}</div>
+          </div>
+          <div className="core-details-body grid gap-2 text-sm text-panel-muted">
+            {status?.pending_reason ? <div>{text(`待应用原因：${status.pending_reason}`)}</div> : null}
+            {status?.pending_updated_at ? <div>{text(`待应用时间：${status.pending_updated_at}`)}</div> : null}
+            {status?.pending_apply_error ? <div>{text(`待应用错误：${status.pending_apply_error}`)}{status.pending_apply_detail ? ` · ${text(status.pending_apply_detail)}` : ''}</div> : null}
+            {status?.generated_hash ? <div>generated_hash: <code>{status.generated_hash}</code></div> : null}
+            {status?.applied_config_hash ? <div>applied_hash: <code>{status.applied_config_hash}</code></div> : null}
+            {preview?.disk?.hash ? <div>disk_hash: <code>{preview.disk.hash}</code></div> : null}
+            {applyJob ? <div>{text(`应用任务：${applyJobStatusLabel(applyJob.status)}`)}{applyJob.retry_count ? ` · retry ${applyJob.retry_count}/${applyJob.max_retries || 0}` : ''}{applyJob.message ? ` · ${text(applyJob.message)}` : ''}{applyJob.error ? ` · ${text(applyJob.error)}` : ''}{applyJob.detail ? ` · ${text(applyJob.detail)}` : ''}</div> : null}
+          </div>
         </div>
       </details>
     </Card>
@@ -304,36 +328,25 @@ function CorePortDiagnostics({ status, diagnostics, text }: { status?: CoreStatu
       </div>
       {!ports.length ? <div className="core-empty-state">{text('当前没有可展示的监听端口。')}</div> : null}
       {ports.length ? (
-        <div className="overflow-x-auto">
-          <table className="core-port-table w-full text-left text-sm">
-            <thead className="text-xs text-panel-muted">
-              <tr>
-                <th className="py-2 pr-3">{text('入站 ID')}</th>
-                <th className="py-2 pr-3">{text('协议')}</th>
-                <th className="py-2 pr-3">{text('端口')}</th>
-                <th className="py-2 pr-3">UDP/TCP</th>
-                <th className="py-2 pr-3">{text('传输')}</th>
-                <th className="py-2 pr-3">{text('安全')}</th>
-                <th className="py-2 pr-3">{text('详情')}</th>
-                <th className="py-2 pr-3">{text('监听')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {ports.map((port) => (
-                <tr key={`${port.inboundId}-${port.port}-${port.transport}`} className={!port.listening ? 'font-medium text-amber-800' : ''}>
-                  <td className="py-2 pr-3">{port.inboundId}</td>
-                  <td className="py-2 pr-3">{port.protocol}</td>
-                  <td className="py-2 pr-3">{port.port}</td>
-                  <td className="py-2 pr-3">{port.transport.toUpperCase()}</td>
-                  <td className="py-2 pr-3">{port.network || '-'}</td>
-                  <td className="py-2 pr-3">{port.security || '-'}</td>
-                  <td className="py-2 pr-3">{port.detail || '-'}</td>
-                  <td className="py-2 pr-3"><StatusPill tone={port.listening ? 'ok' : 'warning'} label={text(port.listening ? '正在监听' : '未监听')} /></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ul className="operations-port-list">
+          {ports.map((port) => (
+            <li key={[port.inboundId, port.port, port.transport].join('-')}>
+              <details>
+                <summary>
+                  <span><strong>{port.port}/{port.transport.toUpperCase()}</strong><small>{port.protocol}</small></span>
+                  <StatusPill tone={port.listening ? 'ok' : 'warning'} label={text(port.listening ? '正在监听' : '未监听')} />
+                  <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                </summary>
+                <dl>
+                  <div><dt>{text('入站 ID')}</dt><dd>{port.inboundId}</dd></div>
+                  <div><dt>{text('传输')}</dt><dd>{port.network || '—'}</dd></div>
+                  <div><dt>{text('安全')}</dt><dd>{port.security || '—'}</dd></div>
+                  {port.detail ? <div><dt>{text('详情')}</dt><dd>{port.detail}</dd></div> : null}
+                </dl>
+              </details>
+            </li>
+          ))}
+        </ul>
       ) : null}
     </Card>
   );
@@ -615,14 +628,18 @@ function humanPendingReason(reason?: string): string {
 export function coreHealthSummary(status?: CoreStatus, diagnostics?: CoreDiagnostics, preview?: CoreConfigPreview, diagnosticsLoading = false, diagnosticsError?: unknown, previewLoading = false, previewError?: unknown): CoreHealthSummary {
   const installed = coreInstalledWithDiagnostics(status, diagnostics);
   const managed = status?.managed ?? diagnostics?.managed;
-  const serviceStatus = status?.status || diagnostics?.service_status;
+  const serviceStatus = status?.status && status.status !== 'unknown' ? status.status : diagnostics?.service_status;
   const sync = configSyncState(preview, previewLoading, previewError);
+  const userSync = coreUserSyncState(status, diagnostics, preview, previewLoading, previewError);
   const ports = coreListeningDiagnostics(status, diagnostics);
   const missingPorts = ports.filter((port) => !port.listening);
   const diagnosticState = coreDiagnosticsSummary(diagnostics, diagnosticsLoading, diagnosticsError);
 
   if (!installed || diagnostics?.service_status === 'not_installed') {
     return { tone: 'error', label: '需要安装', headline: '核心未安装', detail: '系统中没有可用核心，当前无法应用配置或监听端口。', nextAction: '先安装核心，再应用配置。' };
+  }
+  if (userSync.key === 'syncing') {
+    return { tone: 'warning', label: '正在同步', headline: '正在同步核心配置', detail: userSync.detail, nextAction: userSync.action };
   }
   if (serviceStatus && serviceStatus !== 'running' && serviceStatus !== 'not_managed') {
     return { tone: 'error', label: '服务异常', headline: '核心未运行', detail: `服务状态：${serviceLabel(serviceStatus)}。`, nextAction: '先查看诊断建议，必要时重启核心或重新应用配置。' };
@@ -635,10 +652,6 @@ export function coreHealthSummary(status?: CoreStatus, diagnostics?: CoreDiagnos
   }
   if (managed === false || serviceStatus === 'not_managed') {
     return { tone: 'warning', label: '未托管', headline: '核心未由系统托管', detail: '系统服务托管状态异常，面板可能无法稳定重启或停止核心。', nextAction: '确认 systemd 服务后再执行维护操作。' };
-  }
-  const userSync = coreUserSyncState(status, diagnostics, preview, previewLoading, previewError);
-  if (userSync.key === 'syncing') {
-    return { tone: 'warning', label: '正在同步', headline: '正在同步核心配置', detail: userSync.detail, nextAction: userSync.action };
   }
   if (userSync.key === 'failed') {
     return { tone: 'error', label: '同步失败', headline: '自动同步失败', detail: userSync.detail, nextAction: userSync.action };

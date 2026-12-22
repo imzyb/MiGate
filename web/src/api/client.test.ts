@@ -32,6 +32,12 @@ describe('api client', () => {
     expect(basePath()).toBe('/panel');
     expect(appPath('/api/singbox/status')).toBe('/panel/api/singbox/status');
 
+    window.history.replaceState({}, '', '/operations/core/singbox');
+    expect(appPath('/api/singbox/status')).toBe('/api/singbox/status');
+
+    window.history.replaceState({}, '', '/foo/panel/operations/core/singbox');
+    expect(appPath('/api/singbox/status')).toBe('/foo/panel/api/singbox/status');
+
     window.history.replaceState({}, '', '/foo/panel/inbounds');
     expect(basePath()).toBe('/foo/panel');
     expect(appPath('/api/inbounds')).toBe('/foo/panel/api/inbounds');

@@ -16,10 +16,11 @@ export const maintenanceAPI = {
   cancelOperation: (id: number) => post<{ operation_id: number; status: string }>('/api/operations/' + id + '/cancel', confirmedSystemAction),
   exportAuditEvents: async () => {
     const csv = await apiText('/api/audit-events/export');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    link.href = url;
     link.download = 'migate-audit-events.csv';
     link.click();
-    URL.revokeObjectURL(link.href);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
 };

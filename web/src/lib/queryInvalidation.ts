@@ -51,8 +51,16 @@ export function refreshUpdateDependencies(queryClient: QueryClient) {
   invalidateQueryKeys(queryClient, [['update-status'], ['update-logs']]);
 }
 
+export function refreshConfigRevisionHistory(queryClient: QueryClient) {
+  return queryClient.invalidateQueries({ queryKey: ['config-revisions'] });
+}
+
 export function refreshCoreHealthDependencies(queryClient: QueryClient) {
-  invalidateQueryKeys(queryClient, [['health-center'], ['config-revisions'], ['xray', 'status'], ['singbox', 'status'], ['xray', 'diagnostics'], ['singbox', 'diagnostics']]);
+  return Promise.all([
+    invalidateQueryKeys(queryClient, [['health-center'], ['config-revisions'], ['xray', 'status'], ['singbox', 'status']]),
+    refreshCoreRuntimeQueries(queryClient, 'xray'),
+    refreshCoreRuntimeQueries(queryClient, 'singbox'),
+  ]);
 }
 
 export function refreshCoreRuntimeQueries(queryClient: QueryClient, core: 'xray' | 'singbox') {

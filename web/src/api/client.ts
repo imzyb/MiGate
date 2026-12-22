@@ -50,9 +50,9 @@ export function basePath(): string {
   if (path === '/' || path === '/login') return '';
   if (path === '/panel') return '/panel';
   if (path.endsWith('/login')) return path.slice(0, -'/login'.length);
-  const spaRoutes = ['/inbounds', '/outbounds', '/routing', '/topology', '/core', '/xray', '/singbox', '/health-center', '/maintenance', '/settings'];
+  const spaRoutes = ['/inbounds', '/outbounds', '/routing', '/topology', '/operations', '/core', '/xray', '/singbox', '/health-center', '/maintenance', '/settings'];
   for (const route of spaRoutes) {
-    if (path === route) return '';
+    if (path === route || path.startsWith(route + '/')) return '';
     if (path.endsWith(route)) return path.slice(0, -route.length);
     const nestedIndex = path.indexOf(`${route}/`);
     if (nestedIndex > 0) return path.slice(0, nestedIndex);

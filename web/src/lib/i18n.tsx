@@ -4,6 +4,7 @@ type Lang = 'zh' | 'en';
 
 const dict = {
   zh: {
+    operations_center: '运行中心',
     health_center: '健康中心',
     maintenance_center: '维护中心',
     overview: '概览',
@@ -39,6 +40,7 @@ const dict = {
     toggleLanguage: '语言切换',
   },
   en: {
+    operations_center: 'Operations',
     health_center: 'Health Center',
     maintenance_center: 'Maintenance',
     overview: 'Overview',
@@ -76,6 +78,69 @@ const dict = {
 } as const;
 
 const zhToEn: Record<string, string> = {
+  '概况': 'Overview',
+  '核心服务': 'Core services',
+  '备份与恢复': 'Backup and restore',
+  '活动记录': 'Activity',
+  '待处理': 'Needs attention',
+  '最近备份': 'Latest backup',
+  '最近活动': 'Recent activity',
+  '查看全部': 'View all',
+  '管理备份': 'Manage backups',
+  '前往备份': 'Go to backups',
+  '核心服务需要处理': 'Core services need attention',
+  '运行状态暂不可用': 'Runtime status unavailable',
+  '正在读取运行状态': 'Loading runtime status',
+  '核心服务运行正常': 'Core services are healthy',
+  '查看受影响的核心并处理异常。': 'Review the affected core to resolve the issue.',
+  '部分状态读取失败，请刷新重试。': 'Some status checks failed. Refresh to retry.',
+  'Xray 和 Sing-box 的配置与端口检查均已通过。': 'Xray and Sing-box passed configuration and port checks.',
+  '读取中': 'Loading',
+  '核心状态加载失败': 'Could not load core status',
+  '运行细节': 'Runtime details',
+  '查看配置变更': 'View configuration changes',
+  '系统备份': 'System backups',
+  '创建备份': 'Create backup',
+  '备份任务已提交': 'Backup task submitted',
+  '备份已删除': 'Backup deleted',
+  '恢复内容': 'Restore contents',
+  '恢复此备份': 'Restore this backup',
+  '恢复任务已提交，面板重启期间可能短暂断开。': 'Restore submitted. MiGate may briefly disconnect while it restarts.',
+  '导出审计 CSV': 'Export audit CSV',
+  '审计记录导出失败': 'Could not export audit history',
+  '活动筛选': 'Filter activity',
+  '部分活动记录加载失败': 'Some activity could not be loaded',
+  '没有符合条件的活动': 'No matching activity',
+  '进行中': 'In progress',
+  '配置变更': 'Configuration change',
+  '恢复配置版本': 'Restore configuration version',
+  '已受理': 'Accepted',
+  '已中断': 'Interrupted',
+  '已取消': 'Cancelled',
+  '已自动回滚': 'Automatically rolled back',
+  '部分成功': 'Partially completed',
+  '历史版本': 'Previous version',
+  '请求成功': 'Request succeeded',
+  '失败': 'Failed',
+  '恢复系统备份': 'Restore system backup',
+  '删除备份': 'Delete backup',
+  '创建保护性备份': 'Create protective backup',
+  '刷新订阅': 'Refresh subscription',
+  '系统': 'System',
+  '请求编号': 'Request ID',
+  '任务已提交': 'Task submitted',
+  '已请求取消': 'Cancellation requested',
+  '取消任务': 'Cancel task',
+  '进度': 'Progress',
+  '配置变更详情加载失败': 'Could not load configuration change details',
+  '将恢复所选版本保存的核心配置，相关连接可能短暂中断。': 'Restoring the saved core configuration may briefly interrupt affected connections.',
+  '恢复到此版本': 'Restore this version',
+  '创建备份请求': 'Backup request',
+  'Xray 配置应用请求': 'Xray configuration apply request',
+  'Sing-box 配置应用请求': 'Sing-box configuration apply request',
+  '重启 Xray 请求': 'Xray restart request',
+  '重启 Sing-box 请求': 'Sing-box restart request',
+  '登录面板': 'Panel sign-in',
   导入节点链接: 'Import node links',
   节点链接: 'Node links',
   '支持 vless://、trojan:// 和 ss:// 链接。一次可粘贴多行，先解析后选择一个导入。': 'Supports vless://, trojan:// and ss:// links. Paste multiple lines, parse them, then choose one node to import.',
@@ -1357,8 +1422,11 @@ function translateDynamicText(value: string): string {
   if (match) return `${match[1]} stop failed`;
   match = text.match(/^(.+) 核心管理$/);
   if (match) return `${match[1]} core management`;
-  match = text.match(/^应用 (.+) 配置？$/);
-  if (match) return `Apply ${match[1]} config?`;
+  match = text.match(/^(应用配置|应用|重新同步|立即同步|重试同步) (.+) 配置？$/);
+  if (match) {
+    const action = match[1] === '应用' || match[1] === '应用配置' ? 'Apply' : match[1] === '重试同步' ? 'Retry syncing' : 'Sync';
+    return `${action} ${match[2]} config?`;
+  }
   match = text.match(/^重启 (.+) 核心？$/);
   if (match) return `Restart ${match[1]} core?`;
   match = text.match(/^停止 (.+) 核心？$/);

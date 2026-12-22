@@ -5,9 +5,7 @@ import {
   ChevronRight,
   Gauge,
   GitBranch,
-  HeartPulse,
   Languages,
-  Wrench,
   LogOut,
   Moon,
   ServerCog,
@@ -27,9 +25,7 @@ const navItems = [
   { to: '/', key: 'overview', icon: Gauge },
   { to: '/inbounds', key: 'inbounds', icon: Shield },
   { to: '/outbounds', key: 'outbounds', icon: Boxes },
-  { to: '/core', key: 'core', icon: ServerCog },
-  { to: '/health-center', key: 'health_center', icon: HeartPulse },
-  { to: '/maintenance', key: 'maintenance_center', icon: Wrench },
+  { to: '/operations', key: 'operations_center', icon: ServerCog },
   { to: '/routing', key: 'routing', icon: GitBranch },
   { to: '/topology', key: 'topology', icon: GitBranch },
   { to: '/settings', key: 'settings', icon: Settings },
@@ -119,7 +115,7 @@ export default function AppLayout() {
         </div>
       </aside>
       <div className="sidebar-overlay" onClick={() => setSidebarOpen(false)} />
-      <main className="main-shell" key={location.pathname}>
+      <main className="main-shell" key={location.pathname === '/operations' || location.pathname.startsWith('/operations/') ? '/operations' : location.pathname}>
         <Outlet />
       </main>
     </div>
