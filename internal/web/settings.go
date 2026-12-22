@@ -59,3 +59,50 @@ func settingsService(configPath string) settingssvc.Service {
 func writePanelPasswordToConfig(configPath, hashedPassword string) error {
 	return settingsService(configPath).SetPasswordHash(hashedPassword)
 }
+
+func passwordChangeHandler(cfg *routerConfig) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w)
+			return
+		}
+		var payload struct {
+			CurrentPassword string `json:"current_password"`
+			NewPassword     string `json:"new_password"`
+		}
+		if err := decodeJSONBody(r, &payload); err != nil {
+			writeJSONError(w, 400, "invalid_json")
+			return
+		}
+		if !cfg.verifyPanelPassword(payload.CurrentPassword) {
+			auditPhase3(r.Context(), cfg, r, "auth.password.change", "auth", "rejected", "invalid_password", "")
+			writeJSONError(w, 403, "invalid_credentials")
+			return
+		}
+		if len(payload.NewPassword) < 12 {
+			writeJSONError(w, 400, "password_too_short")
+			return
+		}
+		if cfg.configDir == "" {
+			writeJSONError(w, 503, "password_change_unavailable")
+			return
+		}
+		hash, err := HashPanelPassword(payload.NewPassword)
+		if err != nil {
+			writeJSONError(w, 500, "hash_password_failed")
+			return
+		}
+		if err := writePanelPasswordToConfig(panelConfigPath(cfg.configDir), hash); err != nil {
+			writeJSONError(w, 500, "write_config_failed")
+			return
+		}
+		cfg.setPanelPassword(hash)
+		if cfg.store != nil {
+			if cookie, err := r.Cookie("migate_session"); err == nil {
+				_, _ = cfg.store.RevokeOtherSessions(r.Context(), hashToken(cookie.Value))
+			}
+		}
+		auditPhase3(r.Context(), cfg, r, "auth.password.change", "auth", "succeeded", "", "")
+		writeJSON(w, 200, map[string]string{"status": "changed"})
+	}
+}

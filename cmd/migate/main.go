@@ -924,7 +924,12 @@ func defaultBackupPath() string {
 }
 
 func backupFiles() []string {
-	return []string{paths.ConfigDir, paths.Database, paths.VersionsFile}
+	files := []string{paths.ConfigDir, paths.Database, paths.VersionsFile}
+	totpKey := filepath.Join(paths.DataDir, "totp.key")
+	if info, err := os.Lstat(totpKey); err == nil && info.Mode().IsRegular() {
+		files = append(files, totpKey)
+	}
+	return files
 }
 
 func routerFromConfig(path string) (http.Handler, func(), error) {
@@ -1000,6 +1005,7 @@ func routerFromConfig(path string) (http.Handler, func(), error) {
 		StartDelay:   30 * time.Second,
 		Timeout:      10 * time.Minute,
 		ApplyRenewed: web.CertificateCoreApplyFunc(append(opts, web.WithStore(store))...),
+		Operations:   store,
 	})
 
 	router := web.NewRouter(opts...)

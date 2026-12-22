@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"log"
+	"strconv"
 	"sync"
 	"time"
 
@@ -38,13 +39,30 @@ func (r *OutboundSubscriptionRefresher) RefreshOutboundSubscription(ctx context.
 		option(&cfg)
 	}
 	cfg.store = r.Store
+	operations, trackOperations := r.Store.(interface {
+		CreateMaintenanceOperation(context.Context, db.MaintenanceOperationParams) (db.MaintenanceOperation, error)
+		UpdateMaintenanceOperation(context.Context, int64, string, string, int, string, string) error
+	})
+	operationID := int64(0)
+	if trackOperations {
+		operation, err := operations.CreateMaintenanceOperation(ctx, db.MaintenanceOperationParams{Type: "subscription.refresh", Target: strconv.FormatInt(id, 10), Status: "running", Stage: "fetching"})
+		if err == nil {
+			operationID = operation.ID
+		}
+	}
 	includeXray, includeSingbox, err := xrayAndSingboxForAllOutbounds(ctx, r.Store)
 	if err != nil {
+		if operationID > 0 {
+			_ = operations.UpdateMaintenanceOperation(ctx, operationID, "failed", "fetching", 0, err.Error(), "list_outbounds_failed")
+		}
 		return err
 	}
 	before := captureCoreGeneratedHashes(ctx, &cfg, includeXray, includeSingbox)
 	result, includeXray, includeSingbox, err := RefreshOutboundSubscription(ctx, r.Store, r.Fetcher, id)
 	if err != nil {
+		if operationID > 0 {
+			_ = operations.UpdateMaintenanceOperation(ctx, operationID, "failed", "fetching", 0, err.Error(), "subscription_refresh_failed")
+		}
 		return err
 	}
 	after := captureCoreGeneratedHashes(ctx, &cfg, includeXray, includeSingbox)
@@ -73,6 +91,9 @@ func (r *OutboundSubscriptionRefresher) RefreshOutboundSubscription(ctx context.
 	}
 	if result != nil {
 		log.Printf("outbound subscription refresh: id=%d count=%d skipped=%d", result.SubscriptionID, result.Count, result.SkippedCount)
+	}
+	if operationID > 0 {
+		_ = operations.UpdateMaintenanceOperation(ctx, operationID, "succeeded", "completed", 100, "subscription refreshed", "")
 	}
 	return nil
 }

@@ -239,3 +239,11 @@ func WithRevisionBackupDir(directory string) Option {
 		}
 	}
 }
+
+func WithTOTPKeyPath(path string) Option {
+	return func(cfg *routerConfig) {
+		if strings.TrimSpace(path) != "" {
+			cfg.totpKeyPath = strings.TrimSpace(path)
+		}
+	}
+}

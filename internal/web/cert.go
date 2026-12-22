@@ -270,13 +270,31 @@ func certificateRenewDue(w http.ResponseWriter, r *http.Request, cfg *routerConf
 		writeJSONError(w, http.StatusForbidden, "confirmation_required", map[string]interface{}{"commands_executed": []string{}})
 		return
 	}
+	store, tracking := phase3StoreFor(cfg)
+	operationID := int64(0)
+	if tracking {
+		if operation, err := store.CreateMaintenanceOperation(r.Context(), db.MaintenanceOperationParams{Type: "certificate.renew", Target: "due", RequestedBy: cfg.authUsername, Status: "running", Stage: "checking"}); err == nil {
+			operationID = operation.ID
+		}
+	}
 	result, err := certServiceFor(cfg).RenewDue(r.Context(), req.Days)
 	if err != nil {
+		if operationID > 0 {
+			_ = store.UpdateMaintenanceOperation(r.Context(), operationID, "failed", "checking", 0, err.Error(), "certificate_renew_failed")
+		}
 		writeServiceError(w, certErrorStatus(err), err)
 		return
 	}
 	payload := map[string]interface{}{"status": "checked", "renewal": result}
 	ApplyRenewedCertificateCores(r.Context(), cfg, cfg.store, result.Renewed, payload)
+	if operationID > 0 {
+		status, detail, code := "succeeded", "certificate renewal check completed", ""
+		if len(result.Failed) > 0 {
+			status, detail, code = "failed", "one or more certificate renewals failed", "certificate_renew_failed"
+		}
+		_ = store.UpdateMaintenanceOperation(r.Context(), operationID, status, "completed", 100, detail, code)
+		payload["operation_id"] = operationID
+	}
 	writeJSON(w, http.StatusOK, payload)
 }
 

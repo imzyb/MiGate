@@ -220,8 +220,8 @@ func TestCLIOpsContractUsesRuntimePathsAndServices(t *testing.T) {
 			t.Fatalf("cmd/migate main.go missing Runtime Contract marker %q", want)
 		}
 	}
-	if !strings.Contains(main, "return []string{paths.ConfigDir, paths.Database, paths.VersionsFile}") {
-		t.Fatal("CLI backup default scope must remain /etc/migate, /var/lib/migate/migate.db, and /var/lib/migate/versions.json through internal/paths")
+	if !strings.Contains(main, "files := []string{paths.ConfigDir, paths.Database, paths.VersionsFile}") || !strings.Contains(main, "files = append(files, totpKey)") {
+		t.Fatal("CLI backups must include the Runtime Contract config, database, versions, and an existing TOTP encryption key")
 	}
 	for _, forbidden := range []string{"/etc/sing-box/config.json", "/usr/local/migate", "/usr/local/etc/xray", "migate-singbox"} {
 		if strings.Contains(main, forbidden) {

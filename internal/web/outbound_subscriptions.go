@@ -186,6 +186,12 @@ func refreshOneOutboundSubscriptionHandler(cfg *routerConfig, id int64, w http.R
 		writeJSONError(w, http.StatusBadGateway, "refresh_outbound_subscription_failed", map[string]interface{}{"detail": "subscription is disabled"})
 		return
 	}
+	operationID := int64(0)
+	if phase3, ok := phase3StoreFor(cfg); ok {
+		if operation, err := phase3.CreateMaintenanceOperation(r.Context(), db.MaintenanceOperationParams{Type: "subscription.refresh", Target: strconv.FormatInt(id, 10), RequestedBy: cfg.authUsername, Status: "running", Stage: "fetching"}); err == nil {
+			operationID = operation.ID
+		}
+	}
 	type refreshResponse struct {
 		status  int
 		payload map[string]interface{}
@@ -195,13 +201,23 @@ func refreshOneOutboundSubscriptionHandler(cfg *routerConfig, id int64, w http.R
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		status, payload := runOneOutboundSubscriptionRefresh(ctx, cfg, id)
+		if operationID > 0 {
+			if phase3, ok := phase3StoreFor(cfg); ok {
+				resultStatus, code := "succeeded", ""
+				if status >= 400 {
+					resultStatus, code = "failed", "subscription_refresh_failed"
+				}
+				detail, _ := payload["detail"].(string)
+				_ = phase3.UpdateMaintenanceOperation(ctx, operationID, resultStatus, "completed", 100, detail, code)
+			}
+		}
 		resultCh <- refreshResponse{status: status, payload: payload}
 	}()
 	select {
 	case result := <-resultCh:
 		writeJSON(w, result.status, result.payload)
 	case <-time.After(100 * time.Millisecond):
-		writeJSON(w, http.StatusAccepted, map[string]interface{}{"status": "queued", "subscription_id": id})
+		writeJSON(w, http.StatusAccepted, map[string]interface{}{"status": "queued", "subscription_id": id, "operation_id": operationID})
 	}
 }
 

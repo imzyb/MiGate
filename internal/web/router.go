@@ -18,6 +18,7 @@ func NewRouter(options ...Option) http.Handler {
 		httpsPoolURL:      defaultHTTPSPoolURL,
 		updateCheckURL:    defaultUpdateCheckURL,
 		revisionBackupDir: paths.BackupDir,
+		totpKeyPath:       paths.DataDir + "/totp.key",
 		loginLimiter:      newLoginLimiter(defaultLoginFailureLimit, defaultLoginCooldown),
 		loginFailureLimit: defaultLoginFailureLimit,
 		loginCooldown:     defaultLoginCooldown,
@@ -40,10 +41,19 @@ func NewRouter(options ...Option) http.Handler {
 	if cfg.applyJobs == nil {
 		cfg.applyJobs = newCoreApplyJobManager()
 	}
+	if cfg.operationCancels == nil {
+		cfg.operationCancels = map[int64]context.CancelFunc{}
+	}
 	if cfg.coreApplyTimeout <= 0 {
 		cfg.coreApplyTimeout = 2 * time.Minute
 	}
 	recoverInterruptedRevisions(context.Background(), &cfg)
+	if store, ok := cfg.store.(interface {
+		RecoverStaleMaintenanceOperations(context.Context, time.Duration) error
+	}); ok {
+		_ = store.RecoverStaleMaintenanceOperations(context.Background(), 15*time.Minute)
+	}
+	go indexExistingBackupArtifacts(context.Background(), &cfg)
 	mux.Handle("/assets/", staticAssetsHandler())
 	mux.Handle("/favicon.svg", staticRootAssetHandler("/favicon.svg"))
 	mux.Handle("/favicon.ico", staticRootAssetHandler("/favicon.ico"))
@@ -51,7 +61,9 @@ func NewRouter(options ...Option) http.Handler {
 	registerAPIRoutes(mux, &cfg, trafficCache, trafficAnalyticsCache, coreCache)
 	mux.HandleFunc("/sub/", subscriptionHandler(&cfg))
 	mux.HandleFunc("/", spaHandler(cfg.basePath))
-	handler := csrfMiddleware(mux, &cfg)
+	handler := totpMiddleware(mux, &cfg)
+	handler = csrfMiddleware(handler, &cfg)
+	handler = auditMiddleware(handler, &cfg)
 	handler = authMiddleware(handler, &cfg)
 	handler = requestIDMiddleware(handler)
 	handler = metricsMiddleware(handler)

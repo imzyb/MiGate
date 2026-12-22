@@ -295,6 +295,13 @@ type routerConfig struct {
 	coreApplyTimeout    time.Duration
 	coreApplyRetryDelay func(int) time.Duration
 	revisionBackupDir   string
+	totpSetupSecret     string
+	totpKeyPath         string
+	operationMu         sync.Mutex
+	operationCancels    map[int64]context.CancelFunc
+	maintenanceMu       sync.Mutex
+	backupIndexOnce     sync.Once
+	totpSetupMu         sync.Mutex
 	autoCoreApply       bool
 }
 
