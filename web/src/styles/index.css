@@ -2090,6 +2090,86 @@ textarea:focus {
   min-height: 20px;
 }
 
+.account-security {
+  container-type: inline-size;
+}
+
+.account-security-row {
+  display: grid;
+  gap: 8px 16px;
+  align-items: start;
+  padding-block: 12px;
+}
+
+.account-security-row + .account-security-row {
+  border-top: 1px solid rgb(var(--line));
+}
+
+.account-security-row:last-child {
+  padding-bottom: 0;
+}
+
+.account-security-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.account-security-controls > label {
+  flex: 0 1 20rem;
+  min-width: min(100%, 10rem);
+}
+
+.account-security-controls > .btn,
+.account-security-controls > div > .btn {
+  min-height: 40px;
+}
+
+.account-security-password-fields {
+  display: grid;
+  flex: 1 1 29rem;
+  gap: 8px 12px;
+  min-width: 0;
+  align-items: end;
+}
+
+.account-security-password-fields > label {
+  min-width: 0;
+}
+
+.account-security-recovery-codes {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+}
+
+@container (min-width: 20rem) {
+  .account-security-password-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .account-security-password-fields > label:first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@container (min-width: 34rem) {
+  .account-security-password-fields {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .account-security-password-fields > label:first-child {
+    grid-column: auto;
+  }
+}
+
+@container (min-width: 47rem) {
+  .account-security-row {
+    grid-template-columns: 9rem minmax(0, 1fr);
+    align-items: center;
+  }
+}
+
 .public-host-preview {
   display: block;
   overflow: hidden;

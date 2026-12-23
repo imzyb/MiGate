@@ -291,34 +291,33 @@ export default function SettingsPage() {
         onRestart={async () => (await confirm({ title: text('重启 MiGate 服务？'), description: text('服务重启后当前连接可能短暂中断。'), tone: 'danger' })) && restart.mutate()}
         text={text}
       />
-      <Card className="p-5">
+      <Card className="account-security p-4 sm:p-5">
         <h2 className="section-title">{text('账户与安全')}</h2>
-        <div className="mt-4 grid gap-3 border-b border-panel-line pb-4">
+        <section className="account-security-row">
           <h3 className="text-sm font-semibold">{text('登录账户')}</h3>
-          <Field label={text('用户名')}><input autoComplete="username" value={accountUsername} onChange={(event) => setAccountUsername(event.target.value)} /></Field>
-          <SpinnerButton className="btn secondary justify-self-start" loading={save.isPending} disabled={!accountUsername.trim() || accountUsername === (settings.data?.panel_username || '')} onClick={saveAccountUsername}>{text('保存用户名')}</SpinnerButton>
-        </div>
-        <div className="mt-4 grid gap-3 border-b border-panel-line pb-4">
-          <h3 className="text-sm font-semibold">{text('修改面板密码')}</h3>
-          <Field label={text('当前密码')}><input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></Field>
-          <Field label={text('新密码')}><input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></Field>
-          <Field label={text('确认新密码')}><input type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></Field>
-          <SpinnerButton className="btn secondary justify-self-start" loading={false} disabled={!currentPassword || newPassword.length < 12 || newPassword !== confirmPassword} onClick={async () => { if (!(await confirm({ title: text('修改面板密码？'), description: text('其他活动会话将退出登录。'), tone: 'danger' }))) return; try { await api.changePassword(currentPassword, newPassword); setCurrentPassword(''); setNewPassword(''); setConfirmPassword(''); showToast(text('密码已更新'), 'success'); void refreshSessionDependencies(queryClient); } catch (error) { showToast(errorMessage(error, text('密码更新失败')), 'error'); } }}>{text('更新密码')}</SpinnerButton>
-        </div>
-        <h3 className="mt-4 text-sm font-semibold">{text('双重验证')}</h3>
-        <p className="mt-1 text-sm text-panel-muted">{text('使用验证器应用保护登录和高风险维护操作。')}</p>
-        {totp.data?.enabled ? <div className="mt-4 grid gap-3">
-          <p className="text-sm">{text('TOTP 已启用。恢复码只能使用一次，请妥善保存。')}</p>
-          <Field label={text('TOTP 验证码或恢复码')}><input value={totpCode} onChange={(event) => setTotpCode(event.target.value)} autoComplete="one-time-code" /></Field>
-          <div className="flex flex-wrap gap-2">
-            <SpinnerButton className="btn secondary" loading={false} onClick={async () => { try { const result = await api.totpRecoveryCodes(totpCode); setRecoveryCodes(result.recovery_codes); setTotpCode(''); } catch (error) { showToast(errorMessage(error, text('恢复码更新失败')), 'error'); } }}>{text('重新生成恢复码')}</SpinnerButton>
-            <SpinnerButton className="btn danger" loading={false} onClick={async () => { try { await api.totpDisable(totpCode); setTOTPEnabled(false); setTotpCode(''); setRecoveryCodes([]); await refreshQuery(totp); } catch (error) { showToast(errorMessage(error, text('关闭双重验证失败')), 'error'); } }}>{text('关闭 TOTP')}</SpinnerButton>
+          <div className="account-security-controls">
+            <Field label={text('用户名')}><input autoComplete="username" value={accountUsername} onChange={(event) => setAccountUsername(event.target.value)} /></Field>
+            <SpinnerButton className="btn secondary" loading={save.isPending} disabled={!accountUsername.trim() || accountUsername === (settings.data?.panel_username || '')} onClick={saveAccountUsername}>{text('保存用户名')}</SpinnerButton>
           </div>
-        </div> : <div className="mt-4 grid gap-3">
-          <SpinnerButton className="btn primary" loading={false} onClick={async () => { try { const result = await api.totpSetup(); setTotpSecret(result.secret); setTotpURI(result.otpauth_uri); } catch (error) { showToast(errorMessage(error, text('TOTP 设置失败')), 'error'); } }}>{text('设置 TOTP')}</SpinnerButton>
-          {totpSecret ? <><p className="break-all rounded bg-panel-soft p-3 font-mono text-sm">{totpSecret}</p>{totpQR ? <img src={totpQR} alt={text('TOTP 二维码')} className="h-56 w-56 rounded bg-white p-2" /> : null}<Field label={text('验证器验证码')}><input value={totpCode} onChange={(event) => setTotpCode(event.target.value)} inputMode="numeric" autoComplete="one-time-code" /></Field><SpinnerButton className="btn primary" loading={false} onClick={async () => { try { const result = await api.totpConfirm(totpCode); setRecoveryCodes(result.recovery_codes); setTotpSecret(''); setTotpURI(''); setTotpCode(''); setTOTPEnabled(true); await refreshQuery(totp); } catch (error) { showToast(errorMessage(error, text('TOTP 验证失败')), 'error'); } }}>{text('验证并启用')}</SpinnerButton></> : null}
-        </div>}
-        {recoveryCodes.length ? <div className="mt-4 rounded border border-amber-300 bg-amber-50 p-3 text-sm"><p>{text('请立即保存恢复码，离开页面后不会再次显示。')}</p><div className="mt-2 grid grid-cols-2 gap-1 font-mono">{recoveryCodes.map((code) => <span key={code}>{code}</span>)}</div></div> : null}
+        </section>
+        <section className="account-security-row">
+          <h3 className="text-sm font-semibold">{text('修改面板密码')}</h3>
+          <div className="account-security-controls">
+            <div className="account-security-password-fields">
+              <Field label={text('当前密码')}><input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></Field>
+              <Field label={text('新密码')}><input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></Field>
+              <Field label={text('确认新密码')}><input type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></Field>
+            </div>
+            <SpinnerButton className="btn secondary" loading={false} disabled={!currentPassword || newPassword.length < 12 || newPassword !== confirmPassword} onClick={async () => { if (!(await confirm({ title: text('修改面板密码？'), description: text('其他活动会话将退出登录。'), tone: 'danger' }))) return; try { await api.changePassword(currentPassword, newPassword); setCurrentPassword(''); setNewPassword(''); setConfirmPassword(''); showToast(text('密码已更新'), 'success'); void refreshSessionDependencies(queryClient); } catch (error) { showToast(errorMessage(error, text('密码更新失败')), 'error'); } }}>{text('更新密码')}</SpinnerButton>
+          </div>
+        </section>
+        <section className="account-security-row">
+          <h3 className="text-sm font-semibold">{text('双重验证')}</h3>
+          <div className="grid min-w-0 gap-2.5">
+            {totp.data?.enabled ? <><p className="text-sm text-panel-muted">{text('TOTP 已启用。恢复码只能使用一次，请妥善保存。')}</p><div className="account-security-controls"><Field label={text('TOTP 验证码或恢复码')}><input value={totpCode} onChange={(event) => setTotpCode(event.target.value)} autoComplete="one-time-code" /></Field><div className="flex flex-wrap gap-2"><SpinnerButton className="btn secondary" loading={false} onClick={async () => { try { const result = await api.totpRecoveryCodes(totpCode); setRecoveryCodes(result.recovery_codes); setTotpCode(''); } catch (error) { showToast(errorMessage(error, text('恢复码更新失败')), 'error'); } }}>{text('重新生成恢复码')}</SpinnerButton><SpinnerButton className="btn danger" loading={false} onClick={async () => { try { await api.totpDisable(totpCode); setTOTPEnabled(false); setTotpCode(''); setRecoveryCodes([]); await refreshQuery(totp); } catch (error) { showToast(errorMessage(error, text('关闭双重验证失败')), 'error'); } }}>{text('关闭 TOTP')}</SpinnerButton></div></div></> : <><div className="flex flex-wrap items-center gap-2.5"><p className="text-sm text-panel-muted">{text('使用验证器应用保护登录和高风险维护操作。')}</p><SpinnerButton className="btn primary" loading={false} onClick={async () => { try { const result = await api.totpSetup(); setTotpSecret(result.secret); setTotpURI(result.otpauth_uri); } catch (error) { showToast(errorMessage(error, text('TOTP 设置失败')), 'error'); } }}>{text('设置 TOTP')}</SpinnerButton></div>{totpSecret ? <div className="flex flex-wrap items-start gap-3">{totpQR ? <img src={totpQR} alt={text('TOTP 二维码')} className="h-auto w-56 max-w-full rounded bg-white p-2" /> : null}<div className="grid min-w-0 flex-[1_1_14rem] gap-2.5"><p className="break-all rounded bg-panel-soft p-3 font-mono text-sm">{totpSecret}</p><Field label={text('验证器验证码')}><input value={totpCode} onChange={(event) => setTotpCode(event.target.value)} inputMode="numeric" autoComplete="one-time-code" /></Field><SpinnerButton className="btn primary justify-self-start" loading={false} onClick={async () => { try { const result = await api.totpConfirm(totpCode); setRecoveryCodes(result.recovery_codes); setTotpSecret(''); setTotpURI(''); setTotpCode(''); setTOTPEnabled(true); await refreshQuery(totp); } catch (error) { showToast(errorMessage(error, text('TOTP 验证失败')), 'error'); } }}>{text('验证并启用')}</SpinnerButton></div></div> : null}</>}
+            {recoveryCodes.length ? <div className="rounded border border-amber-300 bg-amber-50 p-3 text-sm"><p>{text('请立即保存恢复码，离开页面后不会再次显示。')}</p><div className="account-security-recovery-codes mt-2 grid gap-1 break-all font-mono">{recoveryCodes.map((code) => <span key={code}>{code}</span>)}</div></div> : null}
+          </div>
+        </section>
       </Card>
       <Card className="p-5">
         <details className="settings-section-details">
