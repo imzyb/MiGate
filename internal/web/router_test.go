@@ -844,6 +844,8 @@ func TestRouteContractsAreRegisteredAndEnforced(t *testing.T) {
 	}
 	for _, want := range []web.RouteContract{
 		{Method: http.MethodPost, Path: "/api/login", Auth: web.AuthPublic, CSRF: web.CSRFRequired},
+		{Method: http.MethodGet, Path: "/api/config-revisions/", Auth: web.AuthRequired, CSRF: web.CSRFNotRequired},
+		{Method: http.MethodPost, Path: "/api/config-revisions/", Auth: web.AuthRequired, CSRF: web.CSRFRequired},
 		{Method: http.MethodGet, Path: "/api/session", Auth: web.AuthPublic, CSRF: web.CSRFNotRequired},
 		{Method: http.MethodGet, Path: "/api/settings", Auth: web.AuthRequired, CSRF: web.CSRFNotRequired},
 		{Method: http.MethodPut, Path: "/api/settings", Auth: web.AuthRequired, CSRF: web.CSRFRequired},
@@ -988,6 +990,18 @@ func TestAuthAndCSRFMiddlewareFollowRouteContracts(t *testing.T) {
 		t.Fatalf("CSRF-required route contract should reject missing origin, got %d: %s", update.Code, update.Body.String())
 	}
 	assertStandardAPIError(t, update.Body.Bytes(), "csrf_origin_mismatch")
+
+	rollback := httptest.NewRecorder()
+	rollbackReq := httptest.NewRequest(http.MethodPost, "/api/config-revisions/1/rollback", strings.NewReader(`{"confirm":true,"allow_system_changes":true}`))
+	rollbackReq.Header.Set("Content-Type", "application/json")
+	for _, cookie := range login.Result().Cookies() {
+		rollbackReq.AddCookie(cookie)
+	}
+	router.ServeHTTP(rollback, rollbackReq)
+	if rollback.Code != http.StatusForbidden {
+		t.Fatalf("revision rollback should require same-origin request, got %d: %s", rollback.Code, rollback.Body.String())
+	}
+	assertStandardAPIError(t, rollback.Body.Bytes(), "csrf_origin_mismatch")
 }
 
 func TestReadOnlyRouteContractsUseGET(t *testing.T) {

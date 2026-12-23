@@ -3,8 +3,14 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
+)
+
+var (
+	ErrRoutingOrderChanged = errors.New("routing rule order changed")
+	ErrInvalidRoutingOrder = errors.New("invalid routing rule order")
 )
 
 func (s *Store) ListRoutingRules(ctx context.Context) ([]RoutingRule, error) {
@@ -66,19 +72,38 @@ func (s *Store) CreateRoutingRule(ctx context.Context, params CreateRoutingRuleP
 	if err := s.validateRoutingCoreCompatibility(ctx, inboundID, clientID, outbound); err != nil {
 		return RoutingRule{}, err
 	}
-	var sort int
-	_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(sort)+1, 0) FROM routing_rules`).Scan(&sort)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return RoutingRule{}, err
+	}
+	defer tx.Rollback()
+	var position sql.NullInt64
+	if params.BeforeRuleID != 0 {
+		if err := tx.QueryRowContext(ctx, `SELECT sort FROM routing_rules WHERE id = ?`, params.BeforeRuleID).Scan(&position); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return RoutingRule{}, ErrRoutingOrderChanged
+			}
+			return RoutingRule{}, err
+		}
+		// Keep the secondary ID ordering for rules that share the anchor's sort.
+		if _, err := tx.ExecContext(ctx, `UPDATE routing_rules SET sort = sort + 1 WHERE sort > ? OR (sort = ? AND id >= ?)`,
+			position, position, params.BeforeRuleID); err != nil {
+			return RoutingRule{}, err
+		}
+	}
 	enabled := 0
 	if params.Enabled {
 		enabled = 1
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT INTO routing_rules (inbound_id, inbound_tag, client_id, client_email, outbound_id, outbound_tag, domain, ip, rule_set, protocol, enabled, sort) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		nullableInt64(inboundID), inboundTag, nullableInt64(clientID), clientEmail, outbound.ID, outbound.Tag, strings.TrimSpace(params.Domain), strings.TrimSpace(params.IP), strings.TrimSpace(params.RuleSet), strings.TrimSpace(params.Protocol), enabled, sort)
+	var id int64
+	var sort int
+	err = tx.QueryRowContext(ctx, `INSERT INTO routing_rules (inbound_id, inbound_tag, client_id, client_email, outbound_id, outbound_tag, domain, ip, rule_set, protocol, enabled, sort)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT COALESCE(MAX(sort)+1, 0) FROM routing_rules))) RETURNING id, sort`,
+		nullableInt64(inboundID), inboundTag, nullableInt64(clientID), clientEmail, outbound.ID, outbound.Tag, strings.TrimSpace(params.Domain), strings.TrimSpace(params.IP), strings.TrimSpace(params.RuleSet), strings.TrimSpace(params.Protocol), enabled, position).Scan(&id, &sort)
 	if err != nil {
 		return RoutingRule{}, err
 	}
-	id, err := result.LastInsertId()
-	if err != nil {
+	if err := tx.Commit(); err != nil {
 		return RoutingRule{}, err
 	}
 	return RoutingRule{ID: id, InboundID: inboundID, InboundTag: inboundTag, ClientID: clientID, ClientEmail: clientEmail, OutboundID: outbound.ID, OutboundTag: outbound.Tag, Domain: strings.TrimSpace(params.Domain), IP: strings.TrimSpace(params.IP), RuleSet: strings.TrimSpace(params.RuleSet), Protocol: strings.TrimSpace(params.Protocol), Enabled: params.Enabled, Sort: sort}, nil
@@ -304,12 +329,20 @@ func (s *Store) DeleteRoutingRule(ctx context.Context, id int64) error {
 	return nil
 }
 
-func (s *Store) ReorderRoutingRules(ctx context.Context, ids []int64) error {
+func (s *Store) ReorderRoutingRules(ctx context.Context, ids []int64, expectedOrder ...int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if len(expectedOrder) > 0 {
+		if err := checkRoutingRuleOrder(ctx, tx, expectedOrder); err != nil {
+			return err
+		}
+		if !sameRoutingRuleIDs(ids, expectedOrder) {
+			return ErrInvalidRoutingOrder
+		}
+	}
 	for i, id := range ids {
 		_, err := tx.ExecContext(ctx, `UPDATE routing_rules SET sort = ? WHERE id = ?`, i, id)
 		if err != nil {
@@ -317,4 +350,47 @@ func (s *Store) ReorderRoutingRules(ctx context.Context, ids []int64) error {
 		}
 	}
 	return tx.Commit()
+}
+
+func sameRoutingRuleIDs(ids, expected []int64) bool {
+	if len(ids) != len(expected) {
+		return false
+	}
+	seen := make(map[int64]int, len(expected))
+	for _, id := range expected {
+		seen[id]++
+	}
+	for _, id := range ids {
+		if seen[id] == 0 {
+			return false
+		}
+		seen[id]--
+	}
+	return true
+}
+
+func checkRoutingRuleOrder(ctx context.Context, tx *sql.Tx, expectedOrder []int64) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM routing_rules ORDER BY sort ASC, id ASC`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	index := 0
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if index >= len(expectedOrder) || expectedOrder[index] != id {
+			return ErrRoutingOrderChanged
+		}
+		index++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if index != len(expectedOrder) {
+		return ErrRoutingOrderChanged
+	}
+	return nil
 }

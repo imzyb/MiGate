@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -426,10 +427,11 @@ WHERE `+strings.Join(conditions, " OR "), args...)
 }
 
 const (
-	trafficSampleBucketSize       = 5 * time.Second
-	trafficSamplesHotRetention    = 24 * time.Hour
-	trafficSamplesRetention       = 30 * 24 * time.Hour
-	trafficSamplesCleanupInterval = time.Hour
+	trafficSampleBucketSize            = 5 * time.Second
+	trafficSamplesHotRetention         = time.Hour
+	trafficSamplesPreviousHotRetention = 24 * time.Hour
+	trafficSamplesRetention            = 30 * 24 * time.Hour
+	trafficSamplesCleanupInterval      = time.Hour
 )
 
 func trafficSampleBucket(observedAt time.Time) time.Time {
@@ -440,6 +442,8 @@ func trafficSampleBucket(observedAt time.Time) time.Time {
 }
 
 func (s *Store) cleanupTrafficSamples(ctx context.Context, tx *sql.Tx, observedAt time.Time) (func(), error) {
+	cutoffTime := observedAt.Add(-trafficSamplesRetention).UTC()
+	hotCutoffTime := observedAt.Add(-trafficSamplesHotRetention).UTC().Truncate(5 * time.Minute)
 	s.trafficCleanupMu.Lock()
 	if !s.nextTrafficSamplesCleanup.IsZero() && observedAt.Before(s.nextTrafficSamplesCleanup) {
 		s.trafficCleanupMu.Unlock()
@@ -449,30 +453,123 @@ func (s *Store) cleanupTrafficSamples(ctx context.Context, tx *sql.Tx, observedA
 	nextCleanup := observedAt.Add(trafficSamplesCleanupInterval)
 	s.nextTrafficSamplesCleanup = nextCleanup
 	s.trafficCleanupMu.Unlock()
-	cutoff := observedAt.Add(-trafficSamplesRetention).UTC().Format(time.RFC3339Nano)
-	hotCutoff := observedAt.Add(-trafficSamplesHotRetention).UTC().Format(time.RFC3339Nano)
+
+	var compactedUntil int64
+	compactionStartTime := hotCutoffTime.Add(-trafficSamplesPreviousHotRetention)
+	err := tx.QueryRowContext(ctx, `SELECT value FROM config_meta WHERE key='traffic_samples_compacted_until'`).Scan(&compactedUntil)
+	if err == nil {
+		compactionStartTime = time.Unix(compactedUntil, 0).UTC()
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		s.rollbackTrafficCleanupSchedule(nextCleanup, previousCleanup)
+		return func() {}, err
+	}
+	if compactionStartTime.Before(cutoffTime) {
+		compactionStartTime = cutoffTime
+	}
+	if compactionStartTime.After(hotCutoffTime) {
+		compactionStartTime = hotCutoffTime
+	}
+	cutoff := cutoffTime.Format(time.RFC3339Nano)
+	// Round the hot cutoff down so each five-minute bucket is either fully hot
+	// or fully eligible for compaction.
+	hotCutoff := hotCutoffTime.Format(time.RFC3339Nano)
+	compactionStart := compactionStartTime.Format(time.RFC3339Nano)
 	if _, err := tx.ExecContext(ctx, `
+WITH ranked_samples AS MATERIALIZED (
+  SELECT
+    id,
+    ROW_NUMBER() OVER (
+      PARTITION BY CAST(strftime('%s', sampled_at) AS INTEGER) / 300, engine, scope_type, scope_key
+      ORDER BY sampled_at DESC, id DESC
+    ) AS bucket_rank,
+    SUM(delta_up) OVER (
+      PARTITION BY CAST(strftime('%s', sampled_at) AS INTEGER) / 300, engine, scope_type, scope_key
+    ) AS bucket_delta_up,
+    SUM(delta_down) OVER (
+      PARTITION BY CAST(strftime('%s', sampled_at) AS INTEGER) / 300, engine, scope_type, scope_key
+    ) AS bucket_delta_down,
+    SUM(window_seconds) OVER (
+      PARTITION BY CAST(strftime('%s', sampled_at) AS INTEGER) / 300, engine, scope_type, scope_key
+    ) AS bucket_window_seconds,
+    MIN(status) OVER (
+      PARTITION BY CAST(strftime('%s', sampled_at) AS INTEGER) / 300, engine, scope_type, scope_key
+    ) AS bucket_min_status,
+    MAX(status) OVER (
+      PARTITION BY CAST(strftime('%s', sampled_at) AS INTEGER) / 300, engine, scope_type, scope_key
+    ) AS bucket_max_status
+  FROM traffic_samples
+  WHERE sampled_at >= ? AND sampled_at < ?
+), rollups AS MATERIALIZED (
+  SELECT id, bucket_delta_up, bucket_delta_down, bucket_window_seconds,
+         bucket_min_status, bucket_max_status
+  FROM ranked_samples
+  WHERE bucket_rank = 1
+)
+UPDATE traffic_samples
+SET delta_up = (SELECT bucket_delta_up FROM rollups WHERE rollups.id = traffic_samples.id),
+    delta_down = (SELECT bucket_delta_down FROM rollups WHERE rollups.id = traffic_samples.id),
+    rate_up = CASE
+      WHEN (SELECT bucket_window_seconds FROM rollups WHERE rollups.id = traffic_samples.id) > 0
+      THEN 1.0 * (SELECT bucket_delta_up FROM rollups WHERE rollups.id = traffic_samples.id)
+           / (SELECT bucket_window_seconds FROM rollups WHERE rollups.id = traffic_samples.id)
+      ELSE 0
+    END,
+    rate_down = CASE
+      WHEN (SELECT bucket_window_seconds FROM rollups WHERE rollups.id = traffic_samples.id) > 0
+      THEN 1.0 * (SELECT bucket_delta_down FROM rollups WHERE rollups.id = traffic_samples.id)
+           / (SELECT bucket_window_seconds FROM rollups WHERE rollups.id = traffic_samples.id)
+      ELSE 0
+    END,
+    window_seconds = (SELECT bucket_window_seconds FROM rollups WHERE rollups.id = traffic_samples.id),
+    status = CASE
+      WHEN (SELECT bucket_min_status FROM rollups WHERE rollups.id = traffic_samples.id)
+           = (SELECT bucket_max_status FROM rollups WHERE rollups.id = traffic_samples.id)
+      THEN (SELECT bucket_min_status FROM rollups WHERE rollups.id = traffic_samples.id)
+      ELSE 'partial'
+    END
+WHERE id IN (SELECT id FROM rollups)
+`, compactionStart, hotCutoff); err != nil {
+		s.rollbackTrafficCleanupSchedule(nextCleanup, previousCleanup)
+		return func() {}, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+WITH ranked_samples AS MATERIALIZED (
+  SELECT
+    id,
+    ROW_NUMBER() OVER (
+      PARTITION BY CAST(strftime('%s', sampled_at) AS INTEGER) / 300, engine, scope_type, scope_key
+      ORDER BY sampled_at DESC, id DESC
+    ) AS bucket_rank
+  FROM traffic_samples
+  WHERE sampled_at >= ? AND sampled_at < ?
+), keepers AS MATERIALIZED (
+  SELECT id FROM ranked_samples WHERE bucket_rank = 1
+)
 DELETE FROM traffic_samples
 WHERE sampled_at < ?
-   OR (sampled_at < ? AND (
-     CAST(strftime('%M', sampled_at) AS INTEGER) % 5 <> 0
-     OR CAST(strftime('%S', sampled_at) AS INTEGER) <> 0
-   ))
-`, cutoff, hotCutoff); err != nil {
-		s.trafficCleanupMu.Lock()
-		if s.nextTrafficSamplesCleanup.Equal(nextCleanup) {
-			s.nextTrafficSamplesCleanup = previousCleanup
-		}
-		s.trafficCleanupMu.Unlock()
+   OR (sampled_at >= ? AND sampled_at < ? AND id NOT IN (SELECT id FROM keepers))
+`, compactionStart, hotCutoff, cutoff, compactionStart, hotCutoff); err != nil {
+		s.rollbackTrafficCleanupSchedule(nextCleanup, previousCleanup)
+		return func() {}, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO config_meta (key, value) VALUES ('traffic_samples_compacted_until', ?)
+ON CONFLICT(key) DO UPDATE SET value=excluded.value
+`, hotCutoffTime.Unix()); err != nil {
+		s.rollbackTrafficCleanupSchedule(nextCleanup, previousCleanup)
 		return func() {}, err
 	}
 	return func() {
-		s.trafficCleanupMu.Lock()
-		if s.nextTrafficSamplesCleanup.Equal(nextCleanup) {
-			s.nextTrafficSamplesCleanup = previousCleanup
-		}
-		s.trafficCleanupMu.Unlock()
+		s.rollbackTrafficCleanupSchedule(nextCleanup, previousCleanup)
 	}, nil
+}
+
+func (s *Store) rollbackTrafficCleanupSchedule(nextCleanup, previousCleanup time.Time) {
+	s.trafficCleanupMu.Lock()
+	defer s.trafficCleanupMu.Unlock()
+	if s.nextTrafficSamplesCleanup.Equal(nextCleanup) {
+		s.nextTrafficSamplesCleanup = previousCleanup
+	}
 }
 
 func isMissingRawBaseline(state TrafficState) bool {

@@ -16,6 +16,7 @@ import (
 
 type Store struct {
 	db                        *sql.DB
+	path                      string
 	trafficCleanupMu          sync.Mutex
 	nextTrafficSamplesCleanup time.Time
 }
@@ -34,12 +35,19 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		database.Close()
 		return nil, err
 	}
-	store := &Store{db: database}
+	store := &Store{db: database, path: path}
 	if err := store.migrate(ctx); err != nil {
 		database.Close()
 		return nil, err
 	}
 	return store, nil
+}
+
+func (s *Store) DatabasePath() string {
+	if s == nil {
+		return ""
+	}
+	return s.path
 }
 
 func configureSQLitePool(database *sql.DB, path string) {

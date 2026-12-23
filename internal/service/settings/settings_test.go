@@ -9,7 +9,7 @@ import (
 	panelcfg "github.com/imzyb/MiGate/internal/config"
 )
 
-func TestServiceUpdatesPasswordWithoutPersistingPlaintext(t *testing.T) {
+func TestServiceSetPasswordHashWithoutPersistingPlaintext(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "panel.json")
 	if err := panelcfg.Save(path, panelcfg.Config{PanelUsername: "admin"}); err != nil {
 		t.Fatalf("save config: %v", err)
@@ -19,9 +19,8 @@ func TestServiceUpdatesPasswordWithoutPersistingPlaintext(t *testing.T) {
 		HashPassword:   func(password string) (string, error) { return "$migate$argon2id$v=19$hash-for-" + password, nil },
 		IsPasswordHash: func(value string) bool { return strings.HasPrefix(value, "$migate$argon2id$v=19$") },
 	}
-	password := "secret"
-	if err := service.Update(Request{PanelPassword: &password}); err != nil {
-		t.Fatalf("update settings: %v", err)
+	if err := service.SetPasswordHash("$migate$argon2id$v=19$hash-for-secret"); err != nil {
+		t.Fatalf("set password hash: %v", err)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {

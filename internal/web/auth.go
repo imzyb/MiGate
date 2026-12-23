@@ -261,8 +261,10 @@ func loginHandler(cfg *routerConfig) http.HandlerFunc {
 			return
 		}
 		var req struct {
-			Username string `json:"username"`
-			Password string `json:"password"`
+			Username     string `json:"username"`
+			Password     string `json:"password"`
+			TOTPCode     string `json:"totp_code"`
+			RecoveryCode string `json:"recovery_code"`
 		}
 		// Malformed bodies and rate-limited attempts are counted in metrics but not
 		// logged: neither is bounded by the limiter, so logging them would let a
@@ -287,8 +289,34 @@ func loginHandler(cfg *routerConfig) http.HandlerFunc {
 				logger.WarnContext(r.Context(), "login: blocking further attempts", "client_ip", clientIP, "cooldown", cfg.loginCooldown)
 			}
 			metrics.RecordLoginAttempt("failure")
+			auditPhase3(r.Context(), cfg, r, "auth.login", "session", "failed", "invalid_credentials", "")
 			writeJSONError(w, http.StatusUnauthorized, "invalid_credentials")
 			return
+		}
+		if store, ok := phase3StoreFor(cfg); ok {
+			totp, exists, err := store.GetTOTPSettings(r.Context())
+			if err != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "totp_status_unavailable")
+				return
+			}
+			if exists && totp.Enabled && !verifyConfiguredTOTP(r.Context(), cfg, req.TOTPCode) {
+				recovered := false
+				if req.RecoveryCode != "" {
+					recovered, _ = store.ConsumeTOTPRecoveryCode(r.Context(), hashRecoveryCode(req.RecoveryCode))
+				}
+				if !recovered && req.TOTPCode != "" {
+					recovered, _ = store.ConsumeTOTPRecoveryCode(r.Context(), hashRecoveryCode(req.TOTPCode))
+				}
+				if !recovered {
+					metrics.RecordLoginAttempt("totp_failure")
+					auditPhase3(r.Context(), cfg, r, "auth.login", "session", "failed", "totp_required", "")
+					if cfg.loginLimiter != nil && cfg.loginLimiter.recordFailure(keys...) {
+						metrics.RecordRateLimitBlock("login")
+					}
+					writeJSONError(w, http.StatusUnauthorized, "totp_required")
+					return
+				}
+			}
 		}
 		if cfg.panelPasswordUsesDefault() {
 			// The settings page also shows a change-password warning for this case.
@@ -330,6 +358,7 @@ func loginHandler(cfg *routerConfig) http.HandlerFunc {
 		}
 
 		logger.InfoContext(r.Context(), "login: successful", "username", req.Username, "client_ip", clientIP)
+		auditPhase3(r.Context(), cfg, r, "auth.login", "session", "succeeded", "", "")
 		metrics.RecordLoginAttempt("success")
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
@@ -404,6 +433,11 @@ func sessionHandler(cfg *routerConfig) http.HandlerFunc {
 				resp["default_password"] = cfg.panelPasswordUsesDefault()
 			}
 			resp["revoked"] = revoked
+		}
+		if store, ok := phase3StoreFor(cfg); ok {
+			if totp, exists, err := store.GetTOTPSettings(r.Context()); err == nil {
+				resp["totp_enabled"] = exists && totp.Enabled
+			}
 		}
 		writeJSON(w, http.StatusOK, resp)
 	}

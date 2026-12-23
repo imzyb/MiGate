@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -35,6 +36,10 @@ func routingRulesHandler(cfg *routerConfig) http.HandlerFunc {
 			before := captureCoreGeneratedHashes(r.Context(), cfg, scope.hasXray, scope.hasSingbox)
 			rule, err := store.CreateRoutingRule(r.Context(), params)
 			if err != nil {
+				if errors.Is(err, db.ErrRoutingOrderChanged) {
+					writeJSONError(w, http.StatusConflict, "routing_order_changed")
+					return
+				}
 				writeJSONError(w, http.StatusBadRequest, "create_failed")
 				return
 			}
@@ -56,7 +61,8 @@ func routingRuleChildrenHandler(cfg *routerConfig) http.HandlerFunc {
 				return
 			}
 			var req struct {
-				IDs []int64 `json:"ids"`
+				IDs           []int64 `json:"ids"`
+				ExpectedOrder []int64 `json:"expected_order"`
 			}
 			if err := decodeJSONBody(r, &req); err != nil || len(req.IDs) == 0 {
 				writeJSONError(w, http.StatusBadRequest, "invalid_payload")
@@ -68,7 +74,15 @@ func routingRuleChildrenHandler(cfg *routerConfig) http.HandlerFunc {
 				return
 			}
 			before := captureCoreGeneratedHashes(r.Context(), cfg, includeXray, includeSingbox)
-			if err := store.ReorderRoutingRules(r.Context(), req.IDs); err != nil {
+			if err := store.ReorderRoutingRules(r.Context(), req.IDs, req.ExpectedOrder...); err != nil {
+				if errors.Is(err, db.ErrRoutingOrderChanged) {
+					writeJSONError(w, http.StatusConflict, "routing_order_changed")
+					return
+				}
+				if errors.Is(err, db.ErrInvalidRoutingOrder) {
+					writeJSONError(w, http.StatusBadRequest, "invalid_payload")
+					return
+				}
 				writeJSONError(w, http.StatusInternalServerError, "reorder_failed")
 				return
 			}

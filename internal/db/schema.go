@@ -208,6 +208,100 @@ CREATE TABLE IF NOT EXISTS core_apply_state (
   pending_reason TEXT NOT NULL DEFAULT '',
   pending_updated_at TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS config_revisions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  parent_revision_id INTEGER NULL REFERENCES config_revisions(id) ON DELETE SET NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'manual',
+  status TEXT NOT NULL DEFAULT 'created',
+  config_version INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  completed_at TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS config_revision_cores (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  revision_id INTEGER NOT NULL REFERENCES config_revisions(id) ON DELETE CASCADE,
+  core TEXT NOT NULL,
+  generated_hash TEXT NOT NULL DEFAULT '',
+  validation_status TEXT NOT NULL DEFAULT 'pending',
+  apply_status TEXT NOT NULL DEFAULT 'pending',
+  verify_status TEXT NOT NULL DEFAULT 'pending',
+  rollback_status TEXT NOT NULL DEFAULT 'none',
+  snapshot_path TEXT NOT NULL DEFAULT '',
+  previous_snapshot_path TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  applied_at TEXT NOT NULL DEFAULT '',
+  UNIQUE(revision_id, core)
+);
+CREATE TABLE IF NOT EXISTS core_apply_attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  revision_id INTEGER NOT NULL REFERENCES config_revisions(id) ON DELETE CASCADE,
+  core TEXT NOT NULL,
+  phase TEXT NOT NULL,
+  status TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  started_at TEXT NOT NULL,
+  finished_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_config_revisions_created_at ON config_revisions(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_core_apply_attempts_revision ON core_apply_attempts(revision_id, id);
+CREATE TABLE IF NOT EXISTS auth_totp (
+  id INTEGER PRIMARY KEY CHECK (id=1),
+  secret_ciphertext TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  last_step INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth_totp_recovery_codes (
+  code_hash TEXT PRIMARY KEY,
+  consumed_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS audit_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  target TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL,
+  request_id TEXT NOT NULL DEFAULT '',
+  related_operation_id INTEGER NOT NULL DEFAULT 0,
+  related_revision_id INTEGER NOT NULL DEFAULT 0,
+  error_code TEXT NOT NULL DEFAULT '',
+  client_ip_hash TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_events_created ON audit_events(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_action ON audit_events(action, created_at DESC);
+CREATE TABLE IF NOT EXISTS maintenance_operations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type TEXT NOT NULL,
+  target TEXT NOT NULL DEFAULT '',
+  requested_by TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,
+  stage TEXT NOT NULL DEFAULT '',
+  progress INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT '',
+  error_code TEXT NOT NULL DEFAULT '',
+  related_revision_id INTEGER NOT NULL DEFAULT 0,
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  started_at TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  finished_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_maintenance_operations_created ON maintenance_operations(created_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS backup_artifacts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  path TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  sha256 TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'created',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_backup_artifacts_created ON backup_artifacts(created_at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS login_rate_limits (
   key TEXT PRIMARY KEY,
   failures INTEGER NOT NULL DEFAULT 0,
@@ -240,6 +334,12 @@ CREATE INDEX IF NOT EXISTS idx_login_rate_limits_updated_at ON login_rate_limits
 		return err
 	}
 	if err := s.ensureTrafficSamplesBucketIndex(ctx); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "config_revision_cores", "snapshot_path", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "config_revision_cores", "previous_snapshot_path", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	if err := s.dropClientTrafficMirrorColumns(ctx); err != nil {

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/imzyb/MiGate/internal/db"
 	"github.com/imzyb/MiGate/internal/lockfile"
 )
 
@@ -184,11 +185,50 @@ func runCoreApplyJobWithRetry(ctx context.Context, cfg *routerConfig, core strin
 	}
 	go func(jobID string) {
 		cfg.applyJobs.markRunning(jobID, message)
+		revisionID := applyRevisionFromContext(ctx)
+		revisionCores := applyRevisionCoresFromContext(ctx, core)
+		if revisionID == 0 {
+			revisionCores = coreApplyRevisionCores(ctx, cfg, core)
+			var revisionErr error
+			revisionID, revisionErr = createApplyRevision(ctx, cfg, "自动应用核心配置", "automatic", revisionCores)
+			if revisionErr != nil {
+				cfg.applyJobs.markFailed(jobID, "创建配置版本失败", "create_revision_failed", revisionErr.Error())
+				return
+			}
+			if err := snapshotRevisionInputs(ctx, cfg, revisionID, strings.Split(revisionCores, ",")); err != nil {
+				if store, ok := cfg.store.(revisionStore); ok && revisionID > 0 {
+					_ = store.UpdateConfigRevision(ctx, revisionID, "failed", err.Error())
+				}
+				cfg.applyJobs.markFailed(jobID, "保存上一版本快照失败", "snapshot_failed", err.Error())
+				return
+			}
+			ctx = withApplyRevision(ctx, revisionID, revisionCores)
+		}
+		if store, ok := cfg.store.(revisionStore); ok && revisionID > 0 {
+			_ = store.UpdateConfigRevision(ctx, revisionID, "applying", "")
+		}
+		operationID := int64(0)
+		if store, ok := cfg.store.(phase3Store); ok {
+			if operation, err := store.CreateMaintenanceOperation(ctx, db.MaintenanceOperationParams{Type: "core.apply", Target: core, RequestedBy: cfg.authUsername, Status: "running", Stage: "applying", RelatedRevisionID: revisionID}); err == nil {
+				operationID = operation.ID
+			}
+		}
 		timeout := cfg.coreApplyTimeout
 		if timeout <= 0 {
 			timeout = 2 * time.Minute
 		}
-		result := runCoreApplyWorkWithRetry(ctx, cfg, jobID, core, message, maxRetries, timeout, work)
+		revisionWork := func(workCtx context.Context) (bool, string, string, string) {
+			return trackApplyAttempt(workCtx, cfg, revisionID, revisionCores, "apply", func() (bool, string, string, string) { return work(workCtx) })
+		}
+		result := runCoreApplyWorkWithRetry(ctx, cfg, jobID, core, message, maxRetries, timeout, revisionWork)
+		updateApplyRevision(ctx, cfg, revisionID, revisionCores, result.ok, "", result.detail)
+		if store, ok := cfg.store.(phase3Store); ok && operationID > 0 {
+			status := "failed"
+			if result.ok {
+				status = "succeeded"
+			}
+			_ = store.UpdateMaintenanceOperation(context.WithoutCancel(ctx), operationID, status, status, 100, result.detail, result.errCode)
+		}
 		if result.ok {
 			cfg.applyJobs.markSucceeded(jobID, result.message, result.detail)
 		} else {

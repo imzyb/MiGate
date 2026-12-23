@@ -1974,6 +1974,7 @@ func performXrayApplyWithSingbox(ctx context.Context, cfg *routerConfig, applySi
 	xrayResult := addXraySemanticWarningsForWrite(ctx, cfg, addXrayPostApplyDiagnostics(ctx, cfg, xrayApplyForWrite(ctx, controller)))
 	details := append([]string{}, xrayResult.Warnings...)
 	details = append(details, xrayResult.PostApplyWarnings...)
+	singboxFailed := false
 	if xrayResult.Applied {
 		if err := markXrayAppliedWithHash(ctx, cfg, xrayResult.AppliedHash); err != nil {
 			log.Printf("core apply: record xray apply state failed: %v", err)
@@ -1985,6 +1986,7 @@ func performXrayApplyWithSingbox(ctx context.Context, cfg *routerConfig, applySi
 	if applySingbox && store != nil && xrayResult.Applied {
 		inbounds, err := store.ListInbounds(ctx)
 		if err != nil {
+			singboxFailed = true
 			details = append(details, "sing-box decision failed: "+err.Error())
 		} else if singbox.HasEnabledSingboxInbound(inbounds) {
 			if usingDefaultSingboxApplier && !singbox.IsInstalled() {
@@ -1998,10 +2000,12 @@ func performXrayApplyWithSingbox(ctx context.Context, cfg *routerConfig, applySi
 				}
 				if applyResult.Applied {
 					if err := markSingboxAppliedWithHash(ctx, cfg, applyResult.AppliedHash); err != nil {
+						singboxFailed = true
 						log.Printf("core apply: record sing-box apply state failed after xray apply: %v", err)
 						details = append(details, "record_singbox_apply_state_failed: "+err.Error())
 					}
 				} else {
+					singboxFailed = true
 					detail := strings.TrimSpace(applyResult.Detail)
 					if detail == "" {
 						detail = strings.TrimSpace(applyResult.Error)
@@ -2016,6 +2020,9 @@ func performXrayApplyWithSingbox(ctx context.Context, cfg *routerConfig, applySi
 	}
 
 	if xrayResult.Applied {
+		if singboxFailed {
+			return false, "核心应用失败", "singbox_apply_failed", strings.Join(details, "\n")
+		}
 		return true, "Xray 配置已应用", "", strings.Join(details, "\n")
 	}
 	return false, "Xray 应用失败", xrayResult.Error, xrayResult.Detail
@@ -2059,20 +2066,40 @@ func xrayApplyHandler(cfg *routerConfig) http.HandlerFunc {
 			}
 		}()
 		applyCtx := context.WithoutCancel(r.Context())
+		revisionCores := coreApplyRevisionCores(applyCtx, cfg, db.CoreXray)
+		revisionID, revisionErr := createApplyRevision(applyCtx, cfg, "手动应用 Xray 配置", "manual", revisionCores)
+		if revisionErr != nil {
+			writeJSONError(w, http.StatusInternalServerError, "create_revision_failed", map[string]interface{}{"detail": revisionErr.Error()})
+			return
+		}
+		if err := snapshotRevisionInputs(applyCtx, cfg, revisionID, strings.Split(revisionCores, ",")); err != nil {
+			if store, ok := cfg.store.(revisionStore); ok && revisionID > 0 {
+				_ = store.UpdateConfigRevision(applyCtx, revisionID, "failed", err.Error())
+			}
+			writeJSONError(w, http.StatusInternalServerError, "snapshot_failed", map[string]interface{}{"detail": err.Error()})
+			return
+		}
+		if store, ok := cfg.store.(revisionStore); ok && revisionID > 0 {
+			_ = store.UpdateConfigRevision(applyCtx, revisionID, "applying", "")
+		}
+		applyCtx = withApplyRevision(applyCtx, revisionID, revisionCores)
 		job := runCoreApplyJob(applyCtx, cfg, db.CoreXray, "正在应用 Xray 配置", []string{"xray-status", "xray-version", "singbox-status", "singbox-version"}, func(ctx context.Context) (bool, string, string, string) {
 			defer unlock()
-			ok, message, errCode, detail := performXrayApply(ctx, cfg)
-			return ok, message, errCode, detail
+			return performXrayApply(ctx, cfg)
 		})
 		if job == nil {
+			if store, ok := cfg.store.(revisionStore); ok && revisionID > 0 {
+				_ = store.UpdateConfigRevision(applyCtx, revisionID, "failed", "another apply job started before this revision")
+			}
 			writeJSONError(w, http.StatusConflict, "apply_locked", map[string]interface{}{"detail": "apply job already running for core", "core": db.CoreXray})
 			return
 		}
 		transferredUnlock = true
 		response := map[string]interface{}{
-			"accepted": true,
-			"status":   "accepted",
-			"message":  "已开始应用 Xray 配置",
+			"accepted":    true,
+			"status":      "accepted",
+			"message":     "已开始应用 Xray 配置",
+			"revision_id": revisionID,
 		}
 		if job != nil {
 			response["apply_job"] = job

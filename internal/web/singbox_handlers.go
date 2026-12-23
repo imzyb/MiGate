@@ -408,6 +408,24 @@ func singboxApplyHandler(cfg *routerConfig) http.HandlerFunc {
 			return
 		}
 		applyCtx := context.WithoutCancel(r.Context())
+		revisionID, revisionErr := createApplyRevision(applyCtx, cfg, "手动应用 sing-box 配置", "manual", db.CoreSingbox)
+		if revisionErr != nil {
+			unlock()
+			writeJSONError(w, http.StatusInternalServerError, "create_revision_failed", map[string]interface{}{"detail": revisionErr.Error()})
+			return
+		}
+		if err := snapshotRevisionInputs(applyCtx, cfg, revisionID, []string{db.CoreSingbox}); err != nil {
+			if store, ok := cfg.store.(revisionStore); ok && revisionID > 0 {
+				_ = store.UpdateConfigRevision(applyCtx, revisionID, "failed", err.Error())
+			}
+			unlock()
+			writeJSONError(w, http.StatusInternalServerError, "snapshot_failed", map[string]interface{}{"detail": err.Error()})
+			return
+		}
+		if store, ok := cfg.store.(revisionStore); ok && revisionID > 0 {
+			_ = store.UpdateConfigRevision(applyCtx, revisionID, "applying", "")
+		}
+		applyCtx = withApplyRevision(applyCtx, revisionID, db.CoreSingbox)
 		job := runCoreApplyJob(applyCtx, cfg, db.CoreSingbox, "正在应用 sing-box 配置", []string{"singbox-status", "singbox-version"}, func(ctx context.Context) (bool, string, string, string) {
 			defer unlock()
 			_, ok, message, errCode, detail := performSingboxApply(ctx, cfg)
@@ -415,13 +433,17 @@ func singboxApplyHandler(cfg *routerConfig) http.HandlerFunc {
 		})
 		if job == nil {
 			unlock()
+			if store, ok := cfg.store.(revisionStore); ok && revisionID > 0 {
+				_ = store.UpdateConfigRevision(applyCtx, revisionID, "failed", "another apply job started before this revision")
+			}
 			writeJSONError(w, http.StatusConflict, "apply_locked", map[string]interface{}{"detail": "apply job already running for core", "core": db.CoreSingbox})
 			return
 		}
 		response := map[string]interface{}{
-			"accepted": true,
-			"status":   "accepted",
-			"message":  "已开始应用 sing-box 配置",
+			"accepted":    true,
+			"status":      "accepted",
+			"message":     "已开始应用 sing-box 配置",
+			"revision_id": revisionID,
 		}
 		if job != nil {
 			response["apply_job"] = job

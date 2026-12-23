@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1.7
-
 FROM node:25-bookworm AS web-build
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./

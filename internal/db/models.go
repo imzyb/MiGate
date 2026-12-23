@@ -94,17 +94,18 @@ type RoutingRule struct {
 }
 
 type CreateRoutingRuleParams struct {
-	InboundID   int64  `json:"inbound_id,omitempty"`
-	InboundTag  string `json:"inbound_tag"`
-	ClientID    int64  `json:"client_id,omitempty"`
-	ClientEmail string `json:"client_email,omitempty"`
-	OutboundID  int64  `json:"outbound_id,omitempty"`
-	OutboundTag string `json:"outbound_tag"`
-	Domain      string `json:"domain"`
-	IP          string `json:"ip"`
-	RuleSet     string `json:"rule_set"`
-	Protocol    string `json:"protocol"`
-	Enabled     bool   `json:"enabled"`
+	BeforeRuleID int64  `json:"before_rule_id,omitempty"`
+	InboundID    int64  `json:"inbound_id,omitempty"`
+	InboundTag   string `json:"inbound_tag"`
+	ClientID     int64  `json:"client_id,omitempty"`
+	ClientEmail  string `json:"client_email,omitempty"`
+	OutboundID   int64  `json:"outbound_id,omitempty"`
+	OutboundTag  string `json:"outbound_tag"`
+	Domain       string `json:"domain"`
+	IP           string `json:"ip"`
+	RuleSet      string `json:"rule_set"`
+	Protocol     string `json:"protocol"`
+	Enabled      bool   `json:"enabled"`
 }
 
 type UpdateRoutingRuleParams struct {

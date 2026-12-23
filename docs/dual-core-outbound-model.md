@@ -37,13 +37,14 @@ Protocol support:
 The support level describes how complete the current profile model is:
 
 - `builtin`: `freedom`, `blackhole`, `dns`, `direct`, `block`.
-- `full`: `socks`, `socks5`, `http`, `https`.
-- `basic`: `vless`, `trojan`, `shadowsocks`, `hysteria2`, `tuic`,
+- `full`: `socks`, `socks5`, `http`, `https`, `vless`, `trojan`.
+- `basic`: `shadowsocks`, `hysteria2`, `tuic`,
   `shadowtls`.
 
-Basic protocols currently store only core connection parameters. Advanced
-transport, TLS, REALITY, and other protocol-specific fields are intentionally
-not modeled yet.
+VLESS and Trojan store transport, TLS, REALITY, credential, and routing-ready
+connection parameters through the shared `settings_json` field. Shadowsocks,
+Hysteria2, TUIC, and ShadowTLS still store only their currently supported core
+connection parameters.
 
 Credential fields:
 

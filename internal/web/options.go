@@ -231,3 +231,19 @@ func WithAutoCoreApply(enabled bool) Option {
 		cfg.autoCoreApply = enabled
 	}
 }
+
+func WithRevisionBackupDir(directory string) Option {
+	return func(cfg *routerConfig) {
+		if strings.TrimSpace(directory) != "" {
+			cfg.revisionBackupDir = strings.TrimSpace(directory)
+		}
+	}
+}
+
+func WithTOTPKeyPath(path string) Option {
+	return func(cfg *routerConfig) {
+		if strings.TrimSpace(path) != "" {
+			cfg.totpKeyPath = strings.TrimSpace(path)
+		}
+	}
+}
