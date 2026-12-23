@@ -7,8 +7,8 @@ const singboxInboundProtocols = new Set(['hysteria2', 'tuic', 'shadowtls']);
 const sharedOutboundProtocols = new Set(['socks', 'socks5', 'http', 'https', 'vless', 'trojan', 'shadowsocks', 'freedom', 'blackhole', 'direct', 'block', 'dns']);
 const singboxOnlyOutboundProtocols = new Set(['hysteria2', 'tuic', 'shadowtls']);
 const builtinOutboundProtocols = new Set(['freedom', 'blackhole', 'direct', 'block', 'dns']);
-const fullOutboundProtocols = new Set(['socks', 'socks5', 'http', 'https']);
-const basicOutboundProtocols = new Set(['vless', 'trojan', 'shadowsocks', 'hysteria2', 'tuic', 'shadowtls']);
+const fullOutboundProtocols = new Set(['socks', 'socks5', 'http', 'https', 'vless', 'trojan']);
+const basicOutboundProtocols = new Set(['shadowsocks', 'hysteria2', 'tuic', 'shadowtls']);
 
 export function normalizeCore(value: unknown): CoreName {
   const raw = String(value || '').trim().toLowerCase();

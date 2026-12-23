@@ -53,7 +53,7 @@ describe('CorePage simplified maintenance', () => {
   it('keeps dangerous and raw diagnostic controls collapsed by default', async () => {
     renderCore('xray');
 
-    await vi.waitFor(() => expect(document.body.textContent).toContain('Xray 核心管理'));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('高级维护'));
     expect(document.body.textContent).toContain('高级维护');
     expect(document.body.textContent).not.toContain('危险');
     expect(document.body.textContent).not.toContain('停止核心');
@@ -70,7 +70,7 @@ describe('CorePage simplified maintenance', () => {
     const singboxLink = Array.from(document.querySelectorAll('a')).find((item) => item.textContent === 'Sing-box');
     expect(document.body.textContent).toContain('Xray');
     expect(singboxLink).toBeTruthy();
-    expect(singboxLink?.getAttribute('href')).toBe('/core/singbox');
+    expect(singboxLink?.getAttribute('href')).toBe('/operations/core/singbox');
     expect(document.body.textContent).not.toContain('sing-box');
   });
 });
@@ -86,7 +86,7 @@ function renderCore(core: 'xray' | 'singbox') {
         <QueryClientProvider client={queryClient}>
           <ToastProvider>
             <ConfirmProvider>
-              <MemoryRouter initialEntries={[core === 'xray' ? '/core/xray' : '/core/singbox']}>
+              <MemoryRouter initialEntries={[core === 'xray' ? '/operations/core/xray' : '/operations/core/singbox']}>
                 <CorePage core={core} />
               </MemoryRouter>
             </ConfirmProvider>

@@ -275,5 +275,5 @@ function coreApplyCoreAction(core: string): ToastAction {
 
 function coreApplyCorePath(core: string): string {
   const normalized = String(core || '').trim().toLowerCase();
-  return normalized === 'sing-box' || normalized === 'singbox' ? '/singbox' : '/xray';
+  return normalized === 'sing-box' || normalized === 'singbox' ? '/operations/core/singbox?view=diagnostics' : '/operations/core/xray?view=diagnostics';
 }

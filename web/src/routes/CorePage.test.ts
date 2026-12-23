@@ -3,6 +3,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { CoreStatus } from '../api/types';
 import { ConfirmProvider, ToastProvider } from '../components/ui';
 import { I18nProvider } from '../lib/i18n';
 import CorePage, { configSyncReasonLabel, configSyncState, coreActionResult, coreDiagnosticActions, coreDiagnosticChecks, coreDiagnosticsSummary, coreHealthSummary, coreInstalledWithDiagnostics, coreListeningDiagnostics, corePortSummary, coreStatusMetrics, coreStatusRefetchInterval, coreUserSyncState, diagnosticSuggestionItems, diagnosticWarningLabel, formatDiagnosticAction, isCoreInstalled } from './CorePage';
@@ -353,7 +354,7 @@ describe('core action result', () => {
     )).toMatchObject({
       key: 'failed',
       label: '同步失败',
-      action: '可点击“重试同步”，或查看高级详情定位问题。',
+      action: '可点击“重试同步”，或点击“查看诊断”定位问题。',
     });
     expect(coreUserSyncState(
       { service: 'xray', status: 'running' },
@@ -473,7 +474,10 @@ describe('core service controls', () => {
     renderCorePage('xray');
     await waitForText('Xray 核心管理');
     await waitForText('配置不同步');
-    expect(document.body.textContent).toContain('主操作');
+    const overview = document.querySelector('.core-overview');
+    expect(overview?.querySelectorAll('.core-overview-metrics dt')).toHaveLength(6);
+    expect(overview?.querySelector('.core-overview-toolbar')?.textContent).toContain('重新同步');
+    expect(document.querySelector('.core-config-card')?.nextElementSibling).toBe(document.querySelector('.core-port-card'));
     expect(document.body.textContent).toContain('重新同步');
     expect(document.body.textContent).toContain('配置状态');
     expect(document.body.textContent).toContain('/etc/migate/cores/xray.json');
@@ -481,7 +485,7 @@ describe('core service controls', () => {
     expect(document.body.textContent).toContain('svc');
     expect(document.body.textContent).not.toContain('最近日志');
 
-    await clickButtonByText('高级详情');
+    await clickButtonByText('查看诊断');
     await waitForText('诊断');
     expect(document.body.textContent).toContain('推荐操作');
     expect(document.body.textContent).toContain('最近日志');
@@ -524,7 +528,7 @@ describe('core service controls', () => {
     expect(document.body.textContent).toContain('21001');
     expect(document.body.textContent).not.toContain('检查防火墙/安全组是否放行 UDP 端口 21001。');
 
-    await clickButtonByText('高级详情');
+    await clickButtonByText('查看诊断');
     await waitForText('检查防火墙/安全组是否放行 UDP 端口 21001。');
     await clickButtonByText('重新同步');
     await clickButtonByText('确认');
@@ -546,8 +550,37 @@ describe('core service controls', () => {
 
     renderCorePage('xray');
     await waitForText('正在同步核心配置');
-    expect(document.body.textContent).toContain('应用进行中：自动重试中');
+    expect(document.querySelector('.core-overview-issue')?.textContent).toContain('自动重试中');
     expect(document.body.textContent).toContain('第 1/3 次重试');
+  });
+
+  it('refreshes a stale sing-box preview after the polled status reports an applied config', async () => {
+    apiMock.singboxConfigPreview.mockResolvedValueOnce({
+      config_path: '/etc/migate/cores/sing-box.json',
+      in_sync: false,
+      pending_apply: true,
+      pending_reason: 'disk_hash_mismatch',
+    } as Awaited<ReturnType<typeof apiMock.singboxConfigPreview>>);
+
+    const queryClient = renderCorePage('singbox');
+    await waitForText('配置等待同步');
+    expect(document.body.textContent).toContain('点击“立即同步”应用当前配置。');
+
+    await act(async () => {
+      queryClient.setQueryData<CoreStatus>(['singbox', 'status'], (status) => status && ({
+        ...status,
+        pending_apply: false,
+        last_applied_at: '2026-12-22T11:00:35Z',
+        apply_job: { id: 'job-s', core: 'sing-box', status: 'succeeded' },
+      }));
+    });
+
+    await vi.waitFor(() => {
+      const metrics = [...document.querySelectorAll('.core-overview-metrics > div')];
+      const config = metrics.find((metric) => metric.querySelector('dt')?.textContent === '配置');
+      expect(config?.querySelector('dd')?.textContent).toBe('已生效');
+    });
+    expect(document.body.textContent).not.toContain('配置等待同步');
   });
 
   it('uses diagnostics installed state for operation controls when status is unknown', async () => {
@@ -629,6 +662,7 @@ describe('core service controls', () => {
 
     await clickButtonByText('高级维护');
     await waitForText('停止核心');
+    expect(document.querySelector('.core-overview .core-maintenance-groups')?.textContent).toContain('停止核心');
     await clickButtonByText('停止核心');
     await clickButtonByText('确认');
     await vi.waitFor(() => expect(apiMock.xrayStop).toHaveBeenCalledTimes(1));
@@ -675,6 +709,7 @@ function renderCorePage(core: 'xray' | 'singbox') {
       ),
     ),
   );
+  return queryClient;
 }
 
 function renderNode(node: ReactNode) {

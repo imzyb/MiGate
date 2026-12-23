@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Outbound, OutboundSubscription } from '../api/types';
 import { outboundSupportedCores, outboundSupportLevel, outboundSupportLevelLabel } from '../lib/cores';
-import { customOutboundIds, defaultOutboundSubscriptionUpdateIntervalSeconds, emptySubscription, formatSubscriptionPreview, isFixedDefaultOutbound, isReorderableOutbound, movedCustomOutboundIds, movedSubscriptionIds, outboundCredentialFields, outboundEnableDisabledReason, outboundFormValues, outboundMetaParts, outboundPasswordLabel, outboundRemarkLabel, outboundToggleTitle, outboundUsernameLabel, sanitizeOutboundValues, subscriptionDisplayName, subscriptionFormValues, subscriptionMetaParts, subscriptionOutboundUpdatePayload, subscriptionSourceLabel } from './OutboundsPage';
+import { customOutboundIds, defaultOutboundSubscriptionUpdateIntervalSeconds, emptySubscription, formatSubscriptionPreview, isFixedDefaultOutbound, isReorderableOutbound, movedCustomOutboundIds, movedSubscriptionIds, outboundAdvancedFields, outboundCredentialFields, outboundEnableDisabledReason, outboundFormValues, outboundMetaParts, outboundPasswordLabel, outboundRemarkLabel, outboundSettingsJSON, outboundToggleTitle, outboundUsernameLabel, sanitizeOutboundValues, subscriptionDisplayName, subscriptionFormValues, subscriptionMetaParts, subscriptionOutboundUpdatePayload, subscriptionSourceLabel } from './OutboundsPage';
 
 describe('outbound helpers', () => {
   const outbounds: Outbound[] = [
@@ -76,6 +76,89 @@ describe('outbound helpers', () => {
     });
   });
 
+  it('restores persisted VLESS transport settings in the edit form', () => {
+    expect(outboundFormValues({
+      id: 14,
+      tag: 'reality-edge',
+      protocol: 'vless',
+      address: 'edge.example.com',
+      port: 443,
+      username: '11111111-1111-4111-8111-111111111111',
+      enabled: true,
+      settings_json: '{"security":"reality","network":"ws","sni":"www.example.com","host":"cdn.example.com","path":"/ws","fp":"chrome","pbk":"PUB","sid":"01","alpn":["h2"]}',
+    })).toMatchObject({ network: 'ws', security: 'reality', sni: 'www.example.com', host: 'cdn.example.com', path: '/ws', fingerprint: 'chrome', public_key: 'PUB', short_id: '01', alpn: 'h2' });
+    expect(outboundAdvancedFields('vless')).toContain('public_key');
+  });
+
+  it('fills VLESS edit fields from the stored share link when settings JSON is missing', () => {
+    expect(outboundFormValues({
+      id: 15,
+      tag: 'legacy-reality',
+      protocol: 'vless',
+      address: 'edge.example.com',
+      port: 443,
+      username: '11111111-1111-4111-8111-111111111111',
+      enabled: true,
+      raw_link: 'vless://11111111-1111-4111-8111-111111111111@edge.example.com:443?security=reality&type=ws&sni=www.example.com&host=cdn.example.com&path=%2Fws&flow=xtls-rprx-vision&fp=chrome&pbk=PUB&sid=01&alpn=h2,http%2F1.1',
+    })).toMatchObject({ network: 'ws', security: 'reality', sni: 'www.example.com', host: 'cdn.example.com', path: '/ws', flow: 'xtls-rprx-vision', fingerprint: 'chrome', public_key: 'PUB', short_id: '01', alpn: 'h2,http/1.1' });
+  });
+
+  it('lets persisted settings override matching raw-link fields', () => {
+    expect(outboundFormValues({
+      id: 16,
+      tag: 'edited-edge',
+      protocol: 'vless',
+      address: 'edge.example.com',
+      port: 443,
+      username: '11111111-1111-4111-8111-111111111111',
+      enabled: true,
+      raw_link: 'vless://11111111-1111-4111-8111-111111111111@edge.example.com:443?security=reality&type=ws&sni=old.example.com&host=old-cdn.example.com&path=%2Fold&pbk=OLD&sid=01',
+      settings_json: '{"network":"tcp","security":"none","sni":"new.example.com"}',
+    })).toMatchObject({
+      network: 'tcp',
+      security: 'none',
+      sni: 'new.example.com',
+      host: 'old-cdn.example.com',
+      path: '/old',
+      public_key: 'OLD',
+      short_id: '01',
+    });
+  });
+
+  it('keeps TLS flow and cleared fields when an imported VLESS node is reopened', () => {
+    const outbound: Outbound = {
+      id: 17,
+      tag: 'tls-edge',
+      protocol: 'vless',
+      address: 'edge.example',
+      port: 443,
+      enabled: true,
+      raw_link: 'vless://11111111-1111-4111-8111-111111111111@edge.example:443?security=tls&sni=old.example&flow=xtls-rprx-vision&allowInsecure=1&alpn=h2',
+    };
+    const form = outboundFormValues(outbound);
+    expect(form).toMatchObject({ security: 'tls', flow: 'xtls-rprx-vision', sni: 'old.example', allow_insecure: true });
+
+    const settings_json = outboundSettingsJSON(outbound, {
+      ...form, protocol: 'vless', enabled: true, port: 443, sni: '', alpn: '', allow_insecure: false,
+    });
+    expect(outboundFormValues({ ...outbound, settings_json })).toMatchObject({
+      security: 'tls', flow: 'xtls-rprx-vision', sni: '', alpn: '', allow_insecure: false,
+    });
+  });
+
+  it('backfills older Trojan links with the same aliases as the importer', () => {
+    const outbound: Outbound = {
+      id: 18,
+      tag: 'legacy-trojan',
+      protocol: 'trojan',
+      enabled: true,
+      raw_link: 'trojan://example-password@edge.example:443?tls=on&type=grpc&peer=peer.example&serviceName=test%2Bservice&skip-cert-verify=on',
+    };
+    expect(outboundFormValues(outbound)).toMatchObject({
+      security: 'tls', network: 'grpc', service_name: 'test+service', sni: 'peer.example', allow_insecure: true,
+    });
+  });
+
   it('labels constrained outbound credential fields by protocol', () => {
     expect(outboundUsernameLabel('shadowsocks')).toBe('Shadowsocks 加密方法');
     expect(outboundPasswordLabel('shadowtls')).toBe('ShadowTLS 密码');
@@ -111,8 +194,8 @@ describe('outbound helpers', () => {
       ['socks5', 'full', ['xray', 'sing-box']],
       ['http', 'full', ['xray', 'sing-box']],
       ['https', 'full', ['xray', 'sing-box']],
-      ['vless', 'basic', ['xray', 'sing-box']],
-      ['trojan', 'basic', ['xray', 'sing-box']],
+      ['vless', 'full', ['xray', 'sing-box']],
+      ['trojan', 'full', ['xray', 'sing-box']],
       ['shadowsocks', 'basic', ['xray', 'sing-box']],
       ['hysteria2', 'basic', ['sing-box']],
       ['tuic', 'basic', ['sing-box']],

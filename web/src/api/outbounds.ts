@@ -1,8 +1,14 @@
 import { del, get, post, put } from './client';
-import type { Outbound, OutboundSubscription, OutboundSubscriptionPreview, PingResult, ProxyPoolProxy, ProxyPoolQuery, ProxyPoolResponse, SingboxWriteResponse } from './types';
+import type { Outbound, OutboundCapability, OutboundLinkImportResult, OutboundLinkPreview, OutboundSubscription, OutboundSubscriptionPreview, PingResult, ProxyPoolProxy, ProxyPoolQuery, ProxyPoolResponse, SingboxWriteResponse } from './types';
 
 export const outboundsAPI = {
   outbounds: () => get<Outbound[]>('/api/outbounds'),
+  outboundCapabilities: async () => {
+    const response = await get<{ capabilities?: OutboundCapability[] }>('/api/outbound-capabilities');
+    return response.capabilities || [];
+  },
+  previewOutboundLink: (text: string) => post<OutboundLinkPreview>('/api/outbounds/import/preview', { text }),
+  importOutbound: (body: { link?: string; links?: string[]; tag?: string; remark?: string }) => post<OutboundLinkImportResult & SingboxWriteResponse>('/api/outbounds/import', body),
   createOutbound: (body: Record<string, unknown>) => post<({ outbound: Outbound } | Outbound) & SingboxWriteResponse>('/api/outbounds', body),
   updateOutbound: (id: number, body: Record<string, unknown>) => put<({ outbound: Outbound } | Outbound) & SingboxWriteResponse>(`/api/outbounds/${id}`, body),
   deleteOutbound: (id: number) => del<{ status: string } & SingboxWriteResponse>(`/api/outbounds/${id}`),

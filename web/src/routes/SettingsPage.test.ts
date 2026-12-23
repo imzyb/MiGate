@@ -13,19 +13,18 @@ describe('settings helpers', () => {
     });
   });
 
-  it('sends an empty password to preserve the existing backend password', () => {
+  it('does not include a password in settings updates', () => {
     expect(settingsPayload({
       panel_username: 'admin',
-      panel_password: undefined,
       management_direct_hosts: ['panel.example.com'],
       management_direct_ports: [22, 9999],
-    }, { panel_port: 9999, panel_password: '' })).toMatchObject({
+    }, { panel_port: 9999, panel_password: 'ignored-by-settings' })).toMatchObject({
       panel_username: 'admin',
       panel_port: 9999,
-      panel_password: '',
       management_direct_hosts: ['panel.example.com'],
       management_direct_ports: [22, 9999],
     });
+    expect(settingsPayload(undefined, { panel_password: 'ignored-by-settings' })).not.toHaveProperty('panel_password');
   });
 
   it('keeps invalid management ports visible to backend validation', () => {
@@ -47,16 +46,17 @@ describe('settings helpers', () => {
   });
 
   it('saves only certificate fields from the certificate card', () => {
-    expect(certSettingsPayload(
-      { panel_port: 9999, web_base_path: '/panel', cert_domain: 'old.example.com', cert_email: 'old@example.com' },
-      { panel_port: 7777, web_base_path: '/draft', cert_domain: 'new.example.com', cert_email: 'ops@example.com', panel_password: 'draft' },
-    )).toMatchObject({
+    const payload = certSettingsPayload(
+      { panel_port: 9999, web_base_path: '/panel', cert_domain: 'old.example.com', cert_email: 'old@example.com', panel_password: 'legacy-value' },
+      { panel_port: 7777, web_base_path: '/draft', cert_domain: 'new.example.com', cert_email: 'ops@example.com' },
+    );
+    expect(payload).toMatchObject({
       panel_port: 9999,
       web_base_path: '/panel',
       cert_domain: 'new.example.com',
       cert_email: 'ops@example.com',
-      panel_password: '',
     });
+    expect(payload).not.toHaveProperty('panel_password');
   });
 
   it('polls update status only while an update is active', () => {

@@ -16,15 +16,16 @@ import {
 import { useMutation, useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { api } from '../api/endpoints';
+import { setTOTPEnabled } from '../api/client';
 import { useI18n } from '../lib/i18n';
 import { useToast } from '../components/ui';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 const navItems = [
   { to: '/', key: 'overview', icon: Gauge },
   { to: '/inbounds', key: 'inbounds', icon: Shield },
   { to: '/outbounds', key: 'outbounds', icon: Boxes },
-  { to: '/core', key: 'core', icon: ServerCog },
+  { to: '/operations', key: 'operations_center', icon: ServerCog },
   { to: '/routing', key: 'routing', icon: GitBranch },
   { to: '/topology', key: 'topology', icon: GitBranch },
   { to: '/settings', key: 'settings', icon: Settings },
@@ -39,6 +40,7 @@ export default function AppLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const session = useQuery({ queryKey: ['session'], queryFn: api.session, staleTime: 5 * 60_000 });
+  useEffect(() => { setTOTPEnabled(Boolean(session.data?.totp_enabled)); }, [session.data?.totp_enabled]);
   const version = useQuery({ queryKey: ['version'], queryFn: api.version, staleTime: 10 * 60_000 });
   const logout = useMutation({
     mutationFn: api.logout,
@@ -113,7 +115,7 @@ export default function AppLayout() {
         </div>
       </aside>
       <div className="sidebar-overlay" onClick={() => setSidebarOpen(false)} />
-      <main className="main-shell" key={location.pathname}>
+      <main className="main-shell" key={location.pathname === '/operations' || location.pathname.startsWith('/operations/') ? '/operations' : location.pathname}>
         <Outlet />
       </main>
     </div>

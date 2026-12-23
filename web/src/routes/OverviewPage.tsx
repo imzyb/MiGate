@@ -10,10 +10,12 @@ import { Card, LoadingBlock } from '../components/ui';
 import { formatBytes, formatDuration, formatPercent, serviceLabel, versionLabel } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { invalidateTrafficV2Snapshot, refreshQueries } from '../lib/queryInvalidation';
+import type { ECharts } from '../lib/trafficChart';
 import { usePageVisible } from '../lib/visibility';
 
 export default function OverviewPage() {
   const visible = usePageVisible();
+  const trafficStreamConnected = useTrafficStream(visible);
   const { text } = useI18n();
   const [trafficRange, setTrafficRange] = useState<TrafficAnalyticsRange>('24h');
   const [trafficMetric, setTrafficMetric] = useState<TrafficAnalyticsMetric>('usage');
@@ -26,7 +28,7 @@ export default function OverviewPage() {
     }
   }, [trafficChartMode, trafficMetric]);
   const summary = useQuery({ queryKey: ['dashboard-summary'], queryFn: api.dashboardSummary, refetchInterval: visible ? 15000 : false, retry: false, staleTime: 10_000 });
-  const trafficSnapshot = useQuery({ queryKey: ['traffic-v2-snapshot'], queryFn: api.trafficV2Snapshot, refetchInterval: visible ? 15000 : false, retry: false, staleTime: 10_000 });
+  const trafficSnapshot = useQuery({ queryKey: ['traffic-v2-snapshot'], queryFn: api.trafficV2Snapshot, refetchInterval: visible && !trafficStreamConnected ? 15000 : false, retry: false, staleTime: 10_000 });
   const trafficAnalyticsQuery = useQuery({
     queryKey: ['traffic-v2-analytics', trafficRange, trafficMetric, trafficScope],
     queryFn: () => api.trafficV2Analytics({ range: trafficRange, metric: trafficMetric, scope_type: trafficScope, top: 5 }),
@@ -47,7 +49,6 @@ export default function OverviewPage() {
   const traffic = trafficSnapshot.data || emptyTrafficV2;
   const totalCumulative = traffic.total.cumulative;
   const totalRealtime = traffic.total.realtime;
-  useTrafficStream(visible);
   const trafficStatus = traffic.coverage;
   const protocols = Object.entries(data?.protocols || {}).map(([name, value]) => ({ name, value }));
   const trafficLoading = trafficSnapshot.isLoading && !trafficSnapshot.data;
@@ -191,13 +192,20 @@ const trafficChartModes: TrafficChartMode[] = ['area', 'bar', 'rank', 'heatmap']
 export function useTrafficStream(enabled: boolean) {
   const queryClient = useQueryClient();
   const lastErrorInvalidateAt = useRef(0);
+  const [connected, setConnected] = useState(false);
   useEffect(() => {
-    if (!enabled || typeof EventSource === 'undefined') return;
+    if (!enabled || typeof EventSource === 'undefined') {
+      setConnected(false);
+      return;
+    }
+    setConnected(false);
     const source = new EventSource(appPath(trafficV2StreamPath));
+    const handleOpen = () => setConnected(true);
     const handleSnapshot = (event: Event) => {
       try {
         const payload = JSON.parse((event as MessageEvent).data || '{}') as TrafficV2Snapshot;
         if (payload.total && Array.isArray(payload.inbounds) && Array.isArray(payload.clients)) {
+          setConnected(true);
           queryClient.setQueryData(['traffic-v2-snapshot'], payload);
         }
       } catch {
@@ -207,24 +215,28 @@ export function useTrafficStream(enabled: boolean) {
     const handlePatch = (event: Event) => {
       try {
         const payload = JSON.parse((event as MessageEvent).data || '{}') as TrafficV2Patch;
+        setConnected(true);
         queryClient.setQueryData(['traffic-v2-snapshot'], (current: TrafficV2Snapshot | undefined) => mergeTrafficV2Snapshot(current, payload));
       } catch {
         // REST polling remains the fallback if a streaming frame is malformed.
       }
     };
     const invalidateSnapshotOnError = () => {
+      setConnected(false);
       if (queryClient.isFetching({ queryKey: ['traffic-v2-snapshot'] }) > 0) return;
       const now = Date.now();
       if (now - lastErrorInvalidateAt.current < 5000) return;
       lastErrorInvalidateAt.current = now;
       invalidateTrafficV2Snapshot(queryClient);
     };
+    source.addEventListener('open', handleOpen);
     source.addEventListener('snapshot', handleSnapshot);
     source.addEventListener('patch', handlePatch);
     source.addEventListener('delta', handlePatch);
     source.addEventListener('stream-error', invalidateSnapshotOnError);
     source.addEventListener('error', invalidateSnapshotOnError);
     return () => {
+      source.removeEventListener('open', handleOpen);
       source.removeEventListener('snapshot', handleSnapshot);
       source.removeEventListener('patch', handlePatch);
       source.removeEventListener('delta', handlePatch);
@@ -233,6 +245,7 @@ export function useTrafficStream(enabled: boolean) {
       source.close();
     };
   }, [enabled, queryClient]);
+  return connected;
 }
 
 export function mergeTrafficV2Snapshot(current: TrafficV2Snapshot | undefined, patch: TrafficV2Patch): TrafficV2Snapshot {
@@ -407,10 +420,10 @@ function EChartsView({ option }: { option: EChartsOption }) {
   useEffect(() => {
     if (!elementRef.current) return;
     let disposed = false;
-    let chart: import('echarts').ECharts | undefined;
+    let chart: ECharts | undefined;
     let observer: ResizeObserver | undefined;
     const resize = () => chart?.resize();
-    void import('echarts').then((echarts) => {
+    void import('../lib/trafficChart').then((echarts) => {
       if (disposed || !elementRef.current) return;
       chart = echarts.init(elementRef.current, undefined, { renderer: 'canvas' });
       chart.setOption(optionRef.current, true);
@@ -429,7 +442,7 @@ function EChartsView({ option }: { option: EChartsOption }) {
   }, []);
   useEffect(() => {
     if (!elementRef.current) return;
-    void import('echarts').then((echarts) => {
+    void import('../lib/trafficChart').then((echarts) => {
       const chart = elementRef.current ? echarts.getInstanceByDom(elementRef.current) : undefined;
       chart?.setOption(option, true);
     });

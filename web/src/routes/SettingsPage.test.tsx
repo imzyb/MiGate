@@ -10,6 +10,11 @@ import SettingsPage from './SettingsPage';
 
 const apiMock = vi.hoisted(() => ({
   session: vi.fn(async () => ({ auth_enabled: true, authenticated: true, username: 'sam', default_password: false })),
+  totpStatus: vi.fn(async () => ({ enabled: false })),
+  totpSetup: vi.fn(async () => ({ secret: 'JBSWY3DPEHPK3PXP', otpauth_uri: 'otpauth://totp/MiGate' })),
+  totpConfirm: vi.fn(async () => ({ enabled: true, recovery_codes: ['ABCD123456'] })),
+  totpDisable: vi.fn(async () => ({ status: 'disabled' })),
+  totpRecoveryCodes: vi.fn(async () => ({ recovery_codes: ['EFGH123456'] })),
   settings: vi.fn(async () => ({
     panel_port: 8080,
     web_base_path: '/',
@@ -73,6 +78,17 @@ describe('SettingsPage simplified panel configuration', () => {
     const trustProxy = document.querySelector('input[name="trust_proxy"]') as HTMLInputElement;
     expect(publicHost.value).toBe('panel.example.com');
     expect(trustProxy.checked).toBe(true);
+  });
+
+  it('places username, password, and TOTP controls in one account security section', async () => {
+    renderSettings();
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain('账户与安全'));
+    expect(document.body.textContent).toContain('登录账户');
+    expect(document.body.textContent).toContain('修改面板密码');
+    expect(document.body.textContent).toContain('双重验证');
+    expect(document.body.textContent).not.toContain('登录凭据');
+    expect(document.querySelectorAll('input[autocomplete="new-password"]')).toHaveLength(2);
   });
 
   it('keeps secondary setting sections collapsed by default', async () => {

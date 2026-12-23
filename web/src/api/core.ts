@@ -1,9 +1,14 @@
 import { get, post } from './client';
-import type { ConfigValidation, CoreActionResponse, CoreApplyJobStatus, CoreStatus, SingboxConfigPreview, SingboxDiagnostics, VersionResponse, XrayConfigPreview, XrayDiagnostics } from './types';
+import type { ConfigRevision, ConfigValidation, CoreActionResponse, CoreApplyJobStatus, CoreStatus, HealthCenterSummary, SingboxConfigPreview, SingboxDiagnostics, SingboxWriteResponse, VersionResponse, XrayConfigPreview, XrayDiagnostics } from './types';
 
 const confirmedSystemAction = { confirm: true, allow_system_changes: true };
 
 export const coreAPI = {
+  healthCenter: () => get<HealthCenterSummary>('/api/health-center'),
+  configRevisions: (limit = 50) => get<ConfigRevision[]>('/api/config-revisions?limit=' + limit),
+  configRevision: (id: number) => get<ConfigRevision>('/api/config-revisions/' + id),
+  rollbackConfigRevision: (id: number) => post<{ status: string; revision_id: number; target_revision_id: number } & SingboxWriteResponse>('/api/config-revisions/' + id + '/rollback', confirmedSystemAction),
+  healthCenterAction: (core: 'xray' | 'sing-box', action: 'validate' | 'apply' | 'restart', confirm = false) => post<Record<string, unknown>>('/api/health-center/actions', { core, action, confirm }),
   xrayStatus: () => get<CoreStatus>('/api/xray/status'),
   coreApplyJob: (id: string) => get<CoreApplyJobStatus>(`/api/core/apply-jobs/${encodeURIComponent(id)}`),
   xrayDiagnostics: () => get<XrayDiagnostics>('/api/xray/diagnostics'),

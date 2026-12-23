@@ -373,6 +373,7 @@ export default function InboundsPage() {
   const { showToast } = useToast();
   const { text } = useI18n();
   const visible = usePageVisible();
+  const trafficStreamConnected = useTrafficStream(visible);
   const [editingInbound, setEditingInbound] = useState<Inbound | null>(null);
   const [clientInbound, setClientInbound] = useState<Inbound | null>(null);
   const [editingClient, setEditingClient] = useState<{ inbound: Inbound; client: Client } | null>(null);
@@ -392,10 +393,9 @@ export default function InboundsPage() {
     queryKey: ['traffic-v2-snapshot'],
     queryFn: api.trafficV2Snapshot,
     enabled: visible && Boolean(inbounds.data),
-    refetchInterval: visible ? 10_000 : false,
+    refetchInterval: visible && !trafficStreamConnected ? 10_000 : false,
     staleTime: 5_000,
   });
-  useTrafficStream(visible);
   const trafficIndex = useMemo(() => trafficV2Index(trafficSnapshot.data), [trafficSnapshot.data]);
   useEffect(() => {
     if (capabilities.data) {

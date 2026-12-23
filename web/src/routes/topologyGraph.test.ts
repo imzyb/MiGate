@@ -85,12 +85,15 @@ describe('topology graph helpers', () => {
       title: 'proxy-a',
       subtitle: 'Tokyo relay',
       enabled: false,
+      resourceId: 2,
+      outboundId: 2,
     });
     expect(graph.edges.find((edge) => edge.id === 'client-7-11')?.data).toMatchObject({
       kind: 'client-inherits',
       label: '附属客户端',
       enabled: true,
     });
+    expect(graph.edges.find((edge) => edge.id === 'client-7-11')).toMatchObject({ reconnectable: false, deletable: false });
   });
 
   it('matches inbound_tag by generated tag and remark alias', () => {
@@ -222,6 +225,33 @@ describe('topology graph helpers', () => {
       { id: 53, inbound_tag: 'inbound-7-vless', outbound_id: 2, outbound_tag: 'proxy-a', enabled: true },
     ]);
     expect(disabledOutboundGraph.edges.find((edge) => edge.id.startsWith('rule-53-7'))?.data?.enabled).toBe(false);
+  });
+
+  it('marks real routes editable while default direct edges remain read-only', () => {
+    const graph = buildTopologyGraph(inbounds, outbounds, [
+      { id: 54, inbound_id: 7, inbound_tag: 'edge-hk', outbound_id: 2, outbound_tag: 'proxy-a', domain: 'example.com', enabled: true },
+    ]);
+
+    expect(graph.edges.find((edge) => edge.data?.ruleId === 54)).toMatchObject({ reconnectable: true, deletable: true });
+    expect(graph.edges.find((edge) => edge.id === 'default-direct-8')).toMatchObject({ reconnectable: false, deletable: false });
+    expect(graph.nodes.every((node) => node.deletable === false)).toBe(true);
+  });
+
+  it('keeps fallback edges for unmatched traffic and does not attach source traffic to routing edges', () => {
+    const snapshot = {
+      ...trafficSnapshot,
+      clients: trafficSnapshot.clients.map((client) => ({ ...client, realtime: { ...client.realtime, status: 'ok', rate_up: 123 } })),
+    };
+    const graph = buildTopologyGraph(inbounds, outbounds, [
+      { id: 75, inbound_id: 7, outbound_id: 1, outbound_tag: 'direct', domain: 'example.com', enabled: true },
+      { id: 76, client_id: 11, outbound_id: 1, outbound_tag: 'direct', ip: '192.0.2.2', enabled: true },
+    ], snapshot);
+
+    expect(graph.nodes.find((node) => node.id === 'client:11')?.data.realtime?.rate_up).toBe(123);
+    expect(graph.edges.find((edge) => edge.data?.ruleId === 76)).toMatchObject({ animated: false });
+    expect(graph.edges.find((edge) => edge.data?.ruleId === 76)?.data).not.toHaveProperty('rateUp');
+    expect(graph.edges.find((edge) => edge.id === 'default-direct-7')).toBeDefined();
+    expect(graph.edges.find((edge) => edge.id === 'default-direct-client-11')).toBeDefined();
   });
 
   it('does not create fake client-to-outbound routing edges', () => {
@@ -361,10 +391,23 @@ describe('topology graph helpers', () => {
     });
   });
 
-  it('does not create default direct edges when direct outbound is missing', () => {
+  it('does not draw a fallback to an unavailable outbound', () => {
     const graph = buildTopologyGraph(inbounds, outbounds.filter((outbound) => outbound.tag !== 'direct'), []);
 
     expect(graph.edges.some((edge) => edge.data?.kind === 'default-direct')).toBe(false);
+  });
+
+  it('uses the first enabled and compatible outbound as the fallback for each core', () => {
+    const graph = buildTopologyGraph([
+      inbounds[0], { ...inbounds[1], core: 'sing-box', protocol: 'hysteria2', enabled: true },
+    ], [
+      { id: 3, tag: 'singbox-first', protocol: 'tuic', enabled: true },
+      { ...outbounds[0], enabled: false },
+      { ...outbounds[1], enabled: true },
+    ], []);
+
+    expect(graph.edges.find((edge) => edge.id === 'default-direct-7')?.target).toBe('outbound:proxy-a');
+    expect(graph.edges.find((edge) => edge.id === 'default-direct-8')?.target).toBe('outbound:singbox-first');
   });
 
   it('marks routing edges invalid when outbound profile does not support the source core', () => {
