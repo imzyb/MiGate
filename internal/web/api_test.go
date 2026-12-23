@@ -5911,7 +5911,7 @@ func TestXrayApplyAPIUsesInjectedSingboxApplier(t *testing.T) {
 		router.ServeHTTP(status, httptest.NewRequest(http.MethodGet, "/api/xray/status", nil))
 		body := status.Body.String()
 		return strings.Contains(body, `"apply_job"`) &&
-			strings.Contains(body, `"status":"succeeded"`) &&
+			strings.Contains(body, `"status":"failed"`) &&
 			strings.Contains(body, `sing-box apply failed`) &&
 			strings.Contains(body, `injected apply failed`)
 	})
@@ -8523,8 +8523,8 @@ func TestSettingsPutUpdatesPanelConfig(t *testing.T) {
 	if saved["panel_username"] != "newadmin" {
 		t.Fatalf("expected panel_username=newadmin, got %v", saved["panel_username"])
 	}
-	if password, ok := saved["panel_password"].(string); !ok || !web.IsPanelPasswordHash(password) || !web.VerifyPanelPassword(password, "newpass") {
-		t.Fatalf("expected panel_password to be an Argon2id hash for newpass, got %v", saved["panel_password"])
+	if password, ok := saved["panel_password"].(string); !ok || !web.IsPanelPasswordHash(password) || !web.VerifyPanelPassword(password, "secret") {
+		t.Fatalf("settings update must preserve the existing password, got %v", saved["panel_password"])
 	}
 	if _, exists := saved["unknown_config_path"]; exists {
 		t.Fatalf("unknown config fields should not be saved, got %v", saved["unknown_config_path"])

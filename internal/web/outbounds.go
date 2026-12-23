@@ -14,8 +14,204 @@ import (
 	"time"
 
 	"github.com/imzyb/MiGate/internal/db"
+	outsub "github.com/imzyb/MiGate/internal/subscription"
 	"golang.org/x/sync/singleflight"
 )
+
+func outboundCapabilitiesHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		methodNotAllowed(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"capabilities": db.OutboundCapabilities()})
+}
+
+func outboundImportPreviewHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w)
+		return
+	}
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid_json")
+		return
+	}
+	links := outsub.DecodeBody([]byte(req.Text))
+	parsed, _ := outsub.ParseLinks(links)
+	result := outsub.ParseResult{Nodes: make([]outsub.ParsedLink, 0, len(parsed.Nodes)), Skipped: append([]outsub.SkippedLink{}, parsed.Skipped...)}
+	for _, node := range parsed.Nodes {
+		if err := validateOutboundImport(node); err != nil {
+			result.Skipped = append(result.Skipped, outsub.SkippedLink{Raw: node.RawLink, Protocol: node.Protocol, Reason: err.Error()})
+			continue
+		}
+		result.Nodes = append(result.Nodes, node)
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func validateOutboundImport(node outsub.ParsedLink) error {
+	return db.ValidateOutboundWrite(db.Outbound{
+		Protocol: node.Protocol, Address: node.Address, Port: node.Port,
+		Username: node.Username, Password: node.Password, SettingsJSON: node.SettingsJSON,
+	})
+}
+
+func outboundImportHandler(cfg *routerConfig) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w)
+			return
+		}
+		var req struct {
+			Link   string   `json:"link"`
+			Links  []string `json:"links"`
+			Tag    string   `json:"tag"`
+			Remark string   `json:"remark"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid_json")
+			return
+		}
+		if cfg == nil || cfg.store == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "store_unavailable")
+			return
+		}
+		links := make([]string, 0, len(req.Links)+1)
+		for _, link := range req.Links {
+			if strings.TrimSpace(link) != "" {
+				links = append(links, strings.TrimSpace(link))
+			}
+		}
+		if strings.TrimSpace(req.Link) != "" {
+			links = append(links, strings.TrimSpace(req.Link))
+		}
+		if len(links) == 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid_outbound_link")
+			return
+		}
+		parsedLinks := make([]outsub.ParsedLink, 0, len(links))
+		for index, link := range links {
+			parsed, parseErr := outsub.ParseLink(link)
+			if parseErr == nil {
+				parseErr = validateOutboundImport(parsed)
+			}
+			if parseErr != nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid_outbound_link", map[string]interface{}{"detail": parseErr.Error(), "link_index": index + 1})
+				return
+			}
+			parsedLinks = append(parsedLinks, parsed)
+		}
+		existing, err := cfg.store.ListOutbounds(r.Context())
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "list_outbounds_failed")
+			return
+		}
+		scope, err := loadCoreInboundScope(r.Context(), cfg.store)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "list_inbounds_failed")
+			return
+		}
+		before := captureCoreGeneratedHashes(r.Context(), cfg, scope.hasXray, scope.hasSingbox)
+		params := make([]db.CreateOutboundParams, 0, len(parsedLinks))
+		used := make(map[string]int, len(existing)+len(parsedLinks))
+		for _, outbound := range existing {
+			used[strings.ToLower(strings.TrimSpace(outbound.Tag))] = 2
+		}
+		for index, parsed := range parsedLinks {
+			requestedTag := ""
+			if index == 0 {
+				requestedTag = req.Tag
+			}
+			tag := importedOutboundTag(firstNonEmpty(requestedTag, parsed.Remark), parsed.Protocol, parsed.Address, parsed.Port, used)
+			remark := strings.TrimSpace(req.Remark)
+			if remark == "" || len(parsedLinks) > 1 {
+				remark = strings.TrimSpace(parsed.Remark)
+			}
+			if remark == "" {
+				remark = tag
+			}
+			params = append(params, db.CreateOutboundParams{
+				Tag: tag, Remark: remark, Protocol: parsed.Protocol, Address: parsed.Address, Port: parsed.Port,
+				Username: parsed.Username, Password: parsed.Password, RawLink: parsed.RawLink, SettingsJSON: parsed.SettingsJSON,
+				Source: db.OutboundSourceManual,
+			})
+		}
+		outbounds, err := createOutboundsBatch(r.Context(), cfg.store, params)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "create_outbound_failed", map[string]interface{}{"detail": err.Error()})
+			return
+		}
+		includeXray, includeSingbox := false, false
+		for _, outbound := range outbounds {
+			xray, singbox := xrayAndSingboxForOutboundWrite(scope, db.Outbound{}, false, outbound)
+			includeXray = includeXray || xray
+			includeSingbox = includeSingbox || singbox
+		}
+		payload := map[string]interface{}{"outbounds": outbounds, "imported": len(outbounds)}
+		if len(outbounds) == 1 {
+			payload["outbound"] = outbounds[0]
+		}
+		writeCoreWriteResultForHashes(w, r, cfg, http.StatusCreated, payload, before, includeXray, includeSingbox, includeXray, includeSingbox)
+	}
+}
+
+type outboundBatchCreator interface {
+	CreateOutbounds(context.Context, []db.CreateOutboundParams) ([]db.Outbound, error)
+}
+
+func createOutboundsBatch(ctx context.Context, store Store, params []db.CreateOutboundParams) ([]db.Outbound, error) {
+	if creator, ok := store.(outboundBatchCreator); ok {
+		return creator.CreateOutbounds(ctx, params)
+	}
+	if len(params) != 1 {
+		return nil, fmt.Errorf("store does not support atomic outbound imports")
+	}
+	outbound, err := store.CreateOutbound(ctx, params[0])
+	if err != nil {
+		return nil, err
+	}
+	return []db.Outbound{outbound}, nil
+}
+
+func importedOutboundTag(requested, protocol, address string, port int, used map[string]int) string {
+	base := strings.TrimSpace(requested)
+	if base == "" {
+		base = strings.TrimSpace(protocol) + "-" + strings.TrimSpace(address)
+		if port > 0 {
+			base += "-" + strconv.Itoa(port)
+		}
+	}
+	var builder strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(base) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			builder.WriteRune(r)
+			lastDash = false
+		} else if !lastDash {
+			builder.WriteByte('-')
+			lastDash = true
+		}
+	}
+	tag := strings.Trim(builder.String(), "-")
+	if tag == "" {
+		tag = "imported-outbound"
+	}
+	next := used[tag]
+	if next == 0 {
+		used[tag] = 2
+		return tag
+	}
+	for i := next; ; i++ {
+		candidate := tag + "-" + strconv.Itoa(i)
+		if used[candidate] == 0 {
+			used[tag] = i + 1
+			used[candidate] = 2
+			return candidate
+		}
+	}
+}
 
 const (
 	defaultSocks5PoolURL = "https://github.cmliussss.net/raw.githubusercontent.com/EDT-Pages/Proxy-List/main/data/socks5.json"

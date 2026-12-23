@@ -19,7 +19,6 @@ type Service struct {
 type Request struct {
 	PanelPort     *int    `json:"panel_port"`
 	PanelUsername *string `json:"panel_username"`
-	PanelPassword *string `json:"panel_password"`
 	WebPath       *string `json:"web_base_path"`
 	PublicHost    *string `json:"public_host"`
 	TrustProxy    *bool   `json:"trust_proxy"`
@@ -122,17 +121,7 @@ func (s Service) apply(cfg panelcfg.Config, req Request) (panelcfg.Config, error
 	if req.ManagementDirectPorts != nil {
 		cfg.ManagementDirectPorts = panelcfg.NormalizeManagementDirectPorts(*req.ManagementDirectPorts)
 	}
-	if req.PanelPassword != nil && *req.PanelPassword != "" {
-		password := *req.PanelPassword
-		if !s.passwordIsHash(password) {
-			hashed, err := s.hashPassword(password)
-			if err != nil {
-				return panelcfg.Config{}, fmt.Errorf("hash password: %w", err)
-			}
-			password = hashed
-		}
-		cfg.PanelPassword = password
-	} else if cfg.PanelPassword != "" && !s.passwordIsHash(cfg.PanelPassword) {
+	if cfg.PanelPassword != "" && !s.passwordIsHash(cfg.PanelPassword) {
 		hashed, err := s.hashPassword(cfg.PanelPassword)
 		if err != nil {
 			return panelcfg.Config{}, fmt.Errorf("hash password: %w", err)

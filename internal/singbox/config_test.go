@@ -586,6 +586,39 @@ func TestBuildConfigWithOutboundsUsesInboundIDBeforeTagSnapshot(t *testing.T) {
 	}
 }
 
+func TestBuildConfigWithOutboundsScopesClientRoutingToAuthenticatedUser(t *testing.T) {
+	inbounds := []db.Inbound{{ID: 2, Protocol: "hysteria2", Port: 40002, Enabled: true, Clients: []db.Client{
+		{ID: 10, Email: "alice", StatsKey: "client-10", Password: "client-pass-10", Enabled: true},
+		{ID: 11, Email: "bob", Password: "client-pass-11", Enabled: true},
+		{ID: 12, Email: "retired", Enabled: false},
+	}}}
+	outbounds := []db.Outbound{
+		{ID: 1, Tag: "direct", Protocol: "freedom", Enabled: true},
+		{ID: 2, Tag: "blocked", Protocol: "blackhole", Enabled: true},
+		{ID: 3, Tag: "disabled", Protocol: "freedom", Enabled: false},
+	}
+	config, err := BuildConfigWithOutbounds(inbounds, outbounds, []db.RoutingRule{
+		{ClientID: 10, OutboundID: 2, Enabled: true},
+		{InboundID: 2, ClientID: 12, OutboundID: 2, Enabled: true},
+		{InboundID: 2, OutboundID: 3, Enabled: true},
+		{OutboundID: 1, Enabled: true},
+	})
+	if err != nil {
+		t.Fatalf("build config: %v", err)
+	}
+	if config.Route == nil || len(config.Route.Rules) != 2 {
+		t.Fatalf("expected one client rule and one fallback rule, got %+v", config.Route)
+	}
+	clientRule := config.Route.Rules[0]
+	if strings.Join(clientRule.AuthUser, ",") != "client-10" || strings.Join(clientRule.Inbound, ",") != InboundStatsTag(inbounds[0]) || clientRule.Outbound != "singbox-out-2" {
+		t.Fatalf("expected rule limited to the authenticated client and its inbound, got %+v", clientRule)
+	}
+	fallback := config.Route.Rules[1]
+	if strings.Join(fallback.Network, ",") != "tcp,udp" || fallback.Outbound != "singbox-out-1" {
+		t.Fatalf("expected a valid fallback rule, got %+v", fallback)
+	}
+}
+
 func TestBuildConfigWithOutboundsValidatesBasicOutboundCredentials(t *testing.T) {
 	cases := []db.Outbound{
 		{ID: 21, Tag: "missing-vless-uuid", Protocol: "vless", Address: "127.0.0.1", Port: 443, Enabled: true},

@@ -27,15 +27,15 @@ const (
 )
 
 type ParsedLink struct {
-	Identity     string
-	Remark       string
-	Protocol     string
-	Address      string
-	Port         int
-	Username     string
-	Password     string
-	RawLink      string
-	SettingsJSON string
+	Identity     string `json:"identity"`
+	Remark       string `json:"remark"`
+	Protocol     string `json:"protocol"`
+	Address      string `json:"address"`
+	Port         int    `json:"port"`
+	Username     string `json:"username,omitempty"`
+	Password     string `json:"password,omitempty"`
+	RawLink      string `json:"raw_link"`
+	SettingsJSON string `json:"settings_json,omitempty"`
 }
 
 type SkippedLink struct {
@@ -298,7 +298,7 @@ func parseURLLink(raw string, protocol string) (ParsedLink, error) {
 		}
 	}
 	settingsJSON, _ := json.Marshal(settings)
-	remark, _ := url.QueryUnescape(strings.TrimPrefix(u.Fragment, "#"))
+	remark := u.Fragment
 	item := ParsedLink{
 		Remark: strings.TrimSpace(remark), Protocol: protocol, Address: address, Port: port, Username: username, Password: password,
 		RawLink: raw, SettingsJSON: string(settingsJSON),
@@ -312,7 +312,7 @@ func parseSSLink(raw string) (ParsedLink, error) {
 	if err != nil {
 		return ParsedLink{}, err
 	}
-	remark, _ := url.QueryUnescape(strings.TrimPrefix(u.Fragment, "#"))
+	remark := u.Fragment
 	address := strings.TrimSpace(u.Hostname())
 	port, _ := strconv.Atoi(u.Port())
 	userInfo := ""
@@ -371,7 +371,16 @@ func userInfoString(user *url.Userinfo) string {
 }
 
 func settingsFromQuery(values url.Values, address string) Settings {
-	security := strings.ToLower(firstQuery(values, "security", "tls"))
+	security := strings.ToLower(firstQuery(values, "security"))
+	if security == "" {
+		security = strings.ToLower(firstQuery(values, "tls"))
+		switch security {
+		case "1", "true", "yes", "on":
+			security = "tls"
+		case "0", "false", "no", "off":
+			security = "none"
+		}
+	}
 	network := strings.ToLower(firstQuery(values, "type", "network"))
 	settings := Settings{
 		Security:      security,
@@ -490,9 +499,6 @@ func padBase64(s string) string {
 func firstQuery(values url.Values, keys ...string) string {
 	for _, key := range keys {
 		if value := strings.TrimSpace(values.Get(key)); value != "" {
-			if decoded, err := url.QueryUnescape(value); err == nil {
-				return strings.TrimSpace(decoded)
-			}
 			return value
 		}
 	}

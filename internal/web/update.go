@@ -1,8 +1,11 @@
 package web
 
 import (
+	"context"
 	"net/http"
+	"time"
 
+	"github.com/imzyb/MiGate/internal/db"
 	updatesvc "github.com/imzyb/MiGate/internal/service/update"
 )
 
@@ -92,9 +95,51 @@ func updateHandler(cfg *routerConfig) http.HandlerFunc {
 			writeJSON(w, http.StatusConflict, status)
 			return
 		}
-		writeJSON(w, http.StatusOK, response)
+		operationID := int64(0)
+		if store, ok := phase3StoreFor(cfg); ok {
+			if operation, err := store.CreateMaintenanceOperation(r.Context(), db.MaintenanceOperationParams{Type: "system.update", Target: cfg.version, RequestedBy: cfg.authUsername, Status: "running", Stage: "updating"}); err == nil {
+				go monitorUpdateOperation(context.Background(), cfg, operation.ID)
+				operationID = operation.ID
+			}
+		}
+		responsePayload := map[string]any{"status": response.Status, "command": response.Command, "message": response.Message}
+		if operationID > 0 {
+			responsePayload["operation_id"] = operationID
+		}
+		writeJSON(w, http.StatusOK, responsePayload)
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
+		}
+	}
+}
+
+func monitorUpdateOperation(ctx context.Context, cfg *routerConfig, id int64) {
+	store, ok := phase3StoreFor(cfg)
+	if !ok {
+		return
+	}
+	deadline := time.NewTimer(20 * time.Minute)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		status := updateService("", "", cfg.updateStatusPath).Status()
+		if status.Status == "completed" || status.Status == "started" {
+			_ = store.UpdateMaintenanceOperation(ctx, id, "succeeded", "completed", 100, status.Message, "")
+			return
+		}
+		if status.Status == "failed" {
+			_ = store.UpdateMaintenanceOperation(ctx, id, "failed", "failed", 100, status.Message, "update_failed")
+			return
+		}
+		select {
+		case <-ctx.Done():
+			_ = store.UpdateMaintenanceOperation(context.Background(), id, "failed", "failed", 0, ctx.Err().Error(), "update_monitor_cancelled")
+			return
+		case <-deadline.C:
+			_ = store.UpdateMaintenanceOperation(context.Background(), id, "failed", "timed_out", 0, "update operation monitoring timed out", "update_timeout")
+			return
+		case <-ticker.C:
 		}
 	}
 }

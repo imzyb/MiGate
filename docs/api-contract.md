@@ -6,6 +6,33 @@ MiGate API handlers live in `internal/web`. New endpoints must follow this contr
 
 - Resources use plural names: `/api/inbounds`, `/api/outbounds`, `/api/routing-rules`.
 - Operations use sub-paths: `/api/xray/apply`, `/api/singbox/restart`, `/api/update/check`.
+- Outbound capability and link import flows use `GET /api/outbound-capabilities`,
+  `POST /api/outbounds/import/preview`, and `POST /api/outbounds/import`.
+- Link previews return `nodes` and `skipped` arrays. Skipped links include the
+  validation reason shown in the import dialog.
+- Link imports accept a `links` array and create the selected profiles in one
+  SQLite transaction. The singular `link` field remains supported. Validation
+  errors include a one-based `link_index` in `error.fields`.
+- Core reliability endpoints expose `GET /api/health-center`, `GET /api/config-revisions`,
+  `GET /api/config-revisions/:id`, and the confirmed
+  `POST /api/config-revisions/:id/rollback` operation. Diagnostic actions use
+  `POST /api/health-center/actions` with a core and action name. Applying and
+  restarting require explicit confirmation.
+- Core apply revisions persist per-core apply attempts and private config snapshots
+  under MiGate's backup directory. Snapshot file paths are not returned by the API.
+- Account security exposes GET /api/auth/totp/status, authenticated setup and
+  confirmation actions under /api/auth/totp, and POST /api/auth/password/change.
+  Login accepts a TOTP or one-time recovery code. High-risk writes use the
+  X-MiGate-TOTP header. A matching TOTP time step and each recovery code are
+  accepted once.
+- Maintenance history is exposed by GET /api/operations, with details at
+  /api/operations/:id and confirmed retry or cancellation sub-actions. Audit
+  history uses GET /api/audit-events and GET /api/audit-events/export.
+- Backup creation and restore run as maintenance operations. GET
+  /api/backups/:id/verify and GET /api/backups/:id/restore/preview validate
+  stored checksums and archive contents. POST /api/backups/:id/restore
+  requires confirmation and creates a protective backup before restoring.
+  WebUI backup archives support SQLite database paths under /var/lib/migate.
 - Status reads are `GET`: `/api/xray/status`, `/api/singbox/status`, `/api/service/status`.
 - Dangerous operations are `POST` and require explicit confirmation fields.
 - Certificate assets use `/api/certificates`; legacy `/api/cert/status` and

@@ -135,6 +135,8 @@ type TrafficV2Coverage struct {
 var trafficV2StreamInterval = trafficStreamInterval
 var trafficV2StreamResyncEvery = 12
 
+const trafficV2StreamWriteTimeout = 25 * time.Second
+
 type trafficV2AnalyticsParams struct {
 	Range         string
 	Metric        string
@@ -167,8 +169,7 @@ func trafficV2StreamHandler(store Store, cache *trafficViewCache) http.HandlerFu
 			methodNotAllowed(w)
 			return
 		}
-		flusher, ok := w.(http.Flusher)
-		if !ok {
+		if _, ok := w.(http.Flusher); !ok {
 			writeJSONError(w, http.StatusInternalServerError, "streaming_unsupported")
 			return
 		}
@@ -180,8 +181,9 @@ func trafficV2StreamHandler(store Store, cache *trafficViewCache) http.HandlerFu
 			view, err := cache.get(r.Context(), store)
 			if err != nil {
 				encoded, _ := json.Marshal(map[string]interface{}{"error": err.Error()})
-				_, _ = fmt.Fprintf(w, "event: stream-error\ndata: %s\n\n", encoded)
-				flusher.Flush()
+				if !writeTrafficV2StreamFrame(w, fmt.Sprintf("event: stream-error\ndata: %s\n\n", encoded)) {
+					return TrafficV2Snapshot{}, false
+				}
 				return TrafficV2Snapshot{}, false
 			}
 			snapshot := buildTrafficV2Snapshot(view)
@@ -189,8 +191,9 @@ func trafficV2StreamHandler(store Store, cache *trafficViewCache) http.HandlerFu
 			if err != nil {
 				return TrafficV2Snapshot{}, false
 			}
-			_, _ = fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", encoded)
-			flusher.Flush()
+			if !writeTrafficV2StreamFrame(w, fmt.Sprintf("event: snapshot\ndata: %s\n\n", encoded)) {
+				return TrafficV2Snapshot{}, false
+			}
 			return snapshot, true
 		}
 		previous, ok := sendSnapshot()
@@ -208,8 +211,9 @@ func trafficV2StreamHandler(store Store, cache *trafficViewCache) http.HandlerFu
 				view, err := cache.get(r.Context(), store)
 				if err != nil {
 					encoded, _ := json.Marshal(map[string]interface{}{"error": err.Error()})
-					_, _ = fmt.Fprintf(w, "event: stream-error\ndata: %s\n\n", encoded)
-					flusher.Flush()
+					if !writeTrafficV2StreamFrame(w, fmt.Sprintf("event: stream-error\ndata: %s\n\n", encoded)) {
+						return
+					}
 					continue
 				}
 				current := buildTrafficV2Snapshot(view)
@@ -218,8 +222,9 @@ func trafficV2StreamHandler(store Store, cache *trafficViewCache) http.HandlerFu
 					if err != nil {
 						return
 					}
-					_, _ = fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", encoded)
-					flusher.Flush()
+					if !writeTrafficV2StreamFrame(w, fmt.Sprintf("event: snapshot\ndata: %s\n\n", encoded)) {
+						return
+					}
 					previous = current
 					resyncCountdown = trafficV2StreamResyncEvery
 					continue
@@ -228,20 +233,35 @@ func trafficV2StreamHandler(store Store, cache *trafficViewCache) http.HandlerFu
 				previous = current
 				resyncCountdown--
 				if !changed {
+					if !writeTrafficV2StreamFrame(w, ": keepalive\n\n") {
+						return
+					}
 					continue
 				}
 				encoded, err := json.Marshal(patch)
 				if err != nil {
 					return
 				}
-				_, _ = fmt.Fprintf(w, "event: patch\ndata: %s\n\n", encoded)
-				flusher.Flush()
+				if !writeTrafficV2StreamFrame(w, fmt.Sprintf("event: patch\ndata: %s\n\n", encoded)) {
+					return
+				}
 			}
 		}
 	}
 }
 
-func trafficV2AnalyticsHandler(store Store) http.HandlerFunc {
+func writeTrafficV2StreamFrame(w http.ResponseWriter, frame string) bool {
+	controller := http.NewResponseController(w)
+	if err := controller.SetWriteDeadline(time.Now().Add(trafficV2StreamWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return false
+	}
+	if _, err := w.Write([]byte(frame)); err != nil {
+		return false
+	}
+	return controller.Flush() == nil
+}
+
+func trafficV2AnalyticsHandler(store Store, cache *trafficAnalyticsCache) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w)
@@ -256,17 +276,23 @@ func trafficV2AnalyticsHandler(store Store) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		inbounds, err := store.ListInboundTraffic(r.Context())
+		key := trafficAnalyticsCacheKey{rangeKey: params.Range, metric: params.Metric, scope: params.ScopeType, top: params.Top}
+		response, err := cache.get(r.Context(), key, func(ctx context.Context) (TrafficV2AnalyticsResponse, error) {
+			inbounds, err := store.ListInboundTraffic(ctx)
+			if err != nil {
+				return TrafficV2AnalyticsResponse{}, errors.New("list_inbounds_failed")
+			}
+			samples, err := loadTrafficAnalyticsSamples(ctx, store, params, inbounds)
+			if err != nil {
+				return TrafficV2AnalyticsResponse{}, errors.New("traffic_samples_failed")
+			}
+			return buildTrafficV2Analytics(params, samples, inbounds), nil
+		})
 		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "list_inbounds_failed")
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		samples, err := loadTrafficAnalyticsSamples(r.Context(), store, params, inbounds)
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "traffic_samples_failed")
-			return
-		}
-		writeJSON(w, http.StatusOK, buildTrafficV2Analytics(params, samples, inbounds))
+		writeJSON(w, http.StatusOK, response)
 	}
 }
 

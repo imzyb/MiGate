@@ -137,6 +137,8 @@ type RouteConfig struct {
 
 type RouteRule struct {
 	Inbound  []string `json:"inbound,omitempty"`
+	AuthUser []string `json:"auth_user,omitempty"`
+	Network  []string `json:"network,omitempty"`
 	Domain   []string `json:"domain,omitempty"`
 	IPCIDR   []string `json:"ip_cidr,omitempty"`
 	Port     []int    `json:"port,omitempty"`
@@ -384,6 +386,8 @@ func BuildConfigWithOutboundsOptions(inbounds []db.Inbound, outbounds []db.Outbo
 	if len(routingRules) > 0 {
 		inboundTagsByID := map[int64]string{}
 		inboundAliases := map[string]string{}
+		type clientRouteSource struct{ inboundTag, authUser string }
+		clientsByID := map[int64]clientRouteSource{}
 		for _, inbound := range inbounds {
 			if !inbound.Enabled || db.InboundCore(inbound) != db.CoreSingbox {
 				continue
@@ -393,6 +397,14 @@ func BuildConfigWithOutboundsOptions(inbounds []db.Inbound, outbounds []db.Outbo
 			inboundAliases[db.GeneratedInboundTag(inbound)] = tag
 			if strings.TrimSpace(inbound.Remark) != "" {
 				inboundAliases[strings.TrimSpace(inbound.Remark)] = tag
+			}
+			switch inbound.Protocol {
+			case "hysteria2", "tuic", "shadowtls":
+				for _, client := range enabledClients(inbound.Clients) {
+					if user := UserStatsKey(client); user != "" {
+						clientsByID[client.ID] = clientRouteSource{inboundTag: tag, authUser: user}
+					}
+				}
 			}
 		}
 		route := &RouteConfig{Rules: append([]RouteRule{}, systemRules...)}
@@ -406,6 +418,9 @@ func BuildConfigWithOutboundsOptions(inbounds []db.Inbound, outbounds []db.Outbo
 			outbound, ok := db.ResolveRuleOutbound(rule, outbounds)
 			if !ok {
 				return Config{}, fmt.Errorf("routing rule %d targets missing outbound profile", rule.ID)
+			}
+			if !outbound.Enabled {
+				continue
 			}
 			if !db.OutboundSupportsCore(outbound, db.CoreSingbox) {
 				return Config{}, fmt.Errorf("routing rule %d targets outbound %q that does not support sing-box", rule.ID, outbound.Tag)
@@ -427,6 +442,14 @@ func BuildConfigWithOutboundsOptions(inbounds []db.Inbound, outbounds []db.Outbo
 					continue
 				}
 			}
+			if rule.ClientID > 0 {
+				source, ok := clientsByID[rule.ClientID]
+				if !ok || (len(sr.Inbound) > 0 && sr.Inbound[0] != source.inboundTag) {
+					continue
+				}
+				sr.Inbound = []string{source.inboundTag}
+				sr.AuthUser = []string{source.authUser}
+			}
 			if strings.TrimSpace(rule.Domain) != "" {
 				sr.Domain = splitRuleValues(rule.Domain)
 			}
@@ -435,6 +458,12 @@ func BuildConfigWithOutboundsOptions(inbounds []db.Inbound, outbounds []db.Outbo
 			}
 			if strings.TrimSpace(rule.Protocol) != "" {
 				sr.Protocol = splitRuleValues(rule.Protocol)
+			}
+			if len(sr.Inbound)+len(sr.AuthUser)+len(sr.Domain)+len(sr.IPCIDR)+len(sr.Protocol) == 0 {
+				if strings.TrimSpace(rule.Domain+rule.IP+rule.Protocol+rule.RuleSet) != "" {
+					continue
+				}
+				sr.Network = []string{"tcp", "udp"}
 			}
 			route.Rules = append(route.Rules, sr)
 		}

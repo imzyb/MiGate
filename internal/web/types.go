@@ -86,7 +86,7 @@ type Store interface {
 	CreateRoutingRule(ctx context.Context, params db.CreateRoutingRuleParams) (db.RoutingRule, error)
 	UpdateRoutingRule(ctx context.Context, id int64, params db.UpdateRoutingRuleParams) (db.RoutingRule, error)
 	DeleteRoutingRule(ctx context.Context, id int64) error
-	ReorderRoutingRules(ctx context.Context, ids []int64) error
+	ReorderRoutingRules(ctx context.Context, ids []int64, expectedOrder ...int64) error
 	CreateClient(ctx context.Context, params db.CreateClientParams) (db.Client, error)
 	DeleteInbound(ctx context.Context, id int64) error
 	DeleteClient(ctx context.Context, id int64) error
@@ -294,6 +294,15 @@ type routerConfig struct {
 	applyJobs           *coreApplyJobManager
 	coreApplyTimeout    time.Duration
 	coreApplyRetryDelay func(int) time.Duration
+	revisionBackupDir   string
+	totpSetupSecret     string
+	totpKeyPath         string
+	operationMu         sync.Mutex
+	operationCancels    map[int64]context.CancelFunc
+	maintenanceMu       sync.Mutex
+	revisionSnapshotMu  sync.Mutex
+	backupIndexOnce     sync.Once
+	totpSetupMu         sync.Mutex
 	autoCoreApply       bool
 }
 

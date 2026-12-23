@@ -1034,6 +1034,9 @@ func TestCLIRestartAllSkipsUnmanagedXrayService(t *testing.T) {
 }
 
 func TestCLIBackupAndRestoreUseTarWithConfigAndDataPaths(t *testing.T) {
+	oldDataDir := paths.DataDir
+	paths.DataDir = t.TempDir()
+	defer func() { paths.DataDir = oldDataDir }()
 	tmp := t.TempDir()
 	oldPath := defaultPanelConfigPath
 	defaultPanelConfigPath = filepath.Join(tmp, "panel.json")
@@ -1065,8 +1068,10 @@ func TestCLIBackupAndRestoreUseTarWithConfigAndDataPaths(t *testing.T) {
 
 func TestCLIBackupDefaultsToRuntimeContractBackupDirectory(t *testing.T) {
 	oldBackupDir := paths.BackupDir
+	oldDataDir := paths.DataDir
 	paths.BackupDir = "/var/lib/migate/backups"
-	defer func() { paths.BackupDir = oldBackupDir }()
+	paths.DataDir = t.TempDir()
+	defer func() { paths.BackupDir = oldBackupDir; paths.DataDir = oldDataDir }()
 	path := defaultBackupPath()
 	if !strings.HasPrefix(path, "/var/lib/migate/backups/migate-backup-") || !strings.HasSuffix(path, ".tar.gz") {
 		t.Fatalf("unexpected default backup path: %s", path)
@@ -1074,9 +1079,19 @@ func TestCLIBackupDefaultsToRuntimeContractBackupDirectory(t *testing.T) {
 	if got := strings.Join(backupFiles(), "|"); got != "/etc/migate|/var/lib/migate/migate.db|/var/lib/migate/versions.json" {
 		t.Fatalf("unexpected backup files: %s", got)
 	}
+	totpKey := filepath.Join(paths.DataDir, "totp.key")
+	if err := os.WriteFile(totpKey, []byte("encryption key"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(backupFiles(), "|"); got != "/etc/migate|/var/lib/migate/migate.db|/var/lib/migate/versions.json|"+totpKey {
+		t.Fatalf("configured TOTP key missing from backup files: %s", got)
+	}
 }
 
 func TestCLIBackupCreatesDestinationDirectoryBeforeTar(t *testing.T) {
+	oldDataDir := paths.DataDir
+	paths.DataDir = t.TempDir()
+	defer func() { paths.DataDir = oldDataDir }()
 	tmp := t.TempDir()
 	backupPath := filepath.Join(tmp, "missing", "migate-backup.tar.gz")
 	runner := &fakeRunner{outputs: map[string]string{
