@@ -1,5 +1,5 @@
 import type { Edge, Node } from '@xyflow/react';
-import type { Client, Inbound, Outbound, RoutingRule, TrafficV2Snapshot } from '../api/types';
+import type { Client, Inbound, Outbound, RoutingRule, TrafficV2Realtime, TrafficV2Snapshot } from '../api/types';
 import { coreLabel, inboundCore, outboundSupportedCores, outboundSupportsCore } from '../lib/cores';
 import { formatBytes } from '../lib/format';
 import { generatedInboundTag } from '../lib/routing';
@@ -14,6 +14,14 @@ export type TopologyNodeData = {
   enabled: boolean;
   missing?: boolean;
   invalid?: boolean;
+  resourceId?: number;
+  resourceTag?: string;
+  inboundId?: number;
+  clientId?: number;
+  outboundId?: number;
+  clientCount?: number;
+  realtime?: TrafficV2Realtime;
+  trafficUnavailable?: boolean;
   meta: Array<{ label: string; value: string }>;
 };
 
@@ -24,6 +32,7 @@ export type TopologyEdgeData = {
   ruleId?: number;
   missingTarget?: boolean;
   invalidTarget?: boolean;
+  pending?: boolean;
 };
 
 export type TopologyGraph = {
@@ -46,7 +55,6 @@ type TopologyLookup = {
   outboundById: Map<number, Outbound>;
   clientsByInboundId: Map<number, Map<number, Client>>;
   clientInboundById: Map<number, Inbound>;
-  trafficByClientID: Map<number, { up: number; down: number }>;
 };
 
 const inboundX = 0;
@@ -63,12 +71,12 @@ export function buildTopologyGraph(inbounds: Inbound[], outbounds: Outbound[], r
   const visibleRoutingRules = routingRules.filter((rule) => !isSystemDirectRoutingRule(rule, systemDirectOutboundIds));
   const nodes: Array<Node<TopologyNodeData>> = [];
   const edges: Array<Edge<TopologyEdgeData>> = [];
-  const lookup = buildTopologyLookup(inbounds, visibleOutbounds, trafficSnapshot);
+  const lookup = buildTopologyLookup(inbounds, visibleOutbounds);
   const missingInboundTargets = new Map<string, { title: string; subtitle?: string }>();
   const missingClientRules: Array<{ rule: RoutingRule; source: RoutingSource }> = [];
   const missingOutboundTargets = new Map<string, { subtitle?: string }>();
-  const routedInboundIds = new Set<number>();
-  const explicitlyRoutedClientIds = new Set<number>();
+  const fullyRoutedInboundIds = new Set<number>();
+  const fullyRoutedClientIds = new Set<number>();
 
   let y = 0;
   inbounds.forEach((inbound) => {
@@ -79,7 +87,7 @@ export function buildTopologyGraph(inbounds: Inbound[], outbounds: Outbound[], r
 
     clients.forEach((client, index) => {
       const clientY = y + 18 + index * clientGap;
-      nodes.push(buildClientNode(client, inbound, clientY, lookup.trafficByClientID.get(client.id)));
+      nodes.push(buildClientNode(client, inbound, clientY));
       edges.push(buildClientEdge(inbound, client));
     });
 
@@ -125,28 +133,26 @@ export function buildTopologyGraph(inbounds: Inbound[], outbounds: Outbound[], r
       }
       const sourceInbound = source.inboundId == null ? undefined : lookup.inboundById.get(source.inboundId);
       const sourceInvalidTarget = sourceInbound ? !missingTarget && !outboundSupportsCore(outbound, inboundCore(sourceInbound)) : invalidTarget;
-      if (source.clientId != null && isActiveRoutingSource(rule, source, missingTarget, outboundEnabled, sourceInvalidTarget)) {
-        explicitlyRoutedClientIds.add(source.clientId);
-      }
-      if (isActiveRoutingSource(rule, source, missingTarget, outboundEnabled, sourceInvalidTarget) && source.inboundId != null && source.clientId == null) {
-        routedInboundIds.add(source.inboundId);
+      if (!hasTrafficConditions(rule) && isActiveRoutingSource(rule, source, missingTarget, outboundEnabled, sourceInvalidTarget)) {
+        if (source.clientId != null) fullyRoutedClientIds.add(source.clientId);
+        else if (source.inboundId != null) fullyRoutedInboundIds.add(source.inboundId);
       }
       edges.push(buildRoutingEdge(rule, source, targetId, index, missingTarget, outboundEnabled, ruleHasSpecificInbound(rule), sourceInvalidTarget));
     });
   });
 
-  const directOutbound = visibleOutbounds.find((outbound) => outbound.tag === 'direct');
-  if (directOutbound) {
-    inbounds
-      .filter((inbound) => !routedInboundIds.has(inbound.id))
-      .forEach((inbound) => {
-        edges.push(buildDefaultDirectEdge(inbound, directOutbound.enabled !== false));
-        (inbound.clients || [])
-          .filter((client) => !explicitlyRoutedClientIds.has(client.id))
-          .forEach((client) => {
-            edges.push(buildClientDefaultDirectEdge(client, directOutbound.enabled !== false));
-          });
-      });
+  const defaultOutbounds = new Map((['xray', 'sing-box'] as const).map((core) => [
+    core, visibleOutbounds.find((outbound) => outbound.enabled !== false && outboundSupportsCore(outbound, core)),
+  ]));
+  for (const inbound of inbounds) {
+    const target = defaultOutbounds.get(inboundCore(inbound));
+    if (!target || fullyRoutedInboundIds.has(inbound.id)) continue;
+    const enabled = inbound.enabled !== false;
+    edges.push(buildDefaultEdge('default-direct-' + inbound.id, inboundNodeId(inbound), target, enabled, '默认出站'));
+    for (const client of inbound.clients || []) {
+      if (fullyRoutedClientIds.has(client.id)) continue;
+      edges.push(buildDefaultEdge('default-direct-client-' + client.id, clientNodeId(client), target, enabled && client.enabled !== false, '继承默认出站'));
+    }
   }
 
   Array.from(missingInboundTargets.entries()).sort(([left], [right]) => left.localeCompare(right)).forEach(([key, target], index) => {
@@ -161,7 +167,37 @@ export function buildTopologyGraph(inbounds: Inbound[], outbounds: Outbound[], r
     nodes.push(buildMissingOutboundNode(tag, (outboundCount + index) * outboundGap, target.subtitle));
   });
 
-  return { nodes, edges };
+  return { nodes: trafficSnapshot ? withTopologyTraffic(nodes, trafficSnapshot) : nodes, edges };
+}
+
+export function hasTrafficConditions(rule: RoutingRule) {
+  return [rule.domain, rule.ip, rule.protocol].some((value) => value?.split(/[,\s]/).some((part) => part.trim()));
+}
+
+export function withTopologyTraffic(nodes: TopologyGraph['nodes'], snapshot?: TrafficV2Snapshot, trafficUnavailable = false): TopologyGraph['nodes'] {
+  const inbounds = new Map(snapshot?.inbounds?.map((inbound) => [inbound.id, inbound]));
+  const clients = new Map(snapshot?.clients?.map((client) => [client.id, client]));
+  return nodes.map((node) => {
+    const data = node.data;
+    if (data.inboundId && data.kind === 'inbound') {
+      return { ...node, data: { ...data, realtime: inbounds.get(data.inboundId)?.realtime, trafficUnavailable } };
+    }
+    if (data.kind !== 'client' || !data.clientId) return node;
+    const traffic = clients.get(data.clientId);
+    return {
+      ...node,
+      data: {
+        ...data,
+        realtime: traffic?.realtime,
+        trafficUnavailable,
+        meta: [
+          { label: '上行', value: traffic?.cumulative.status === 'ok' ? formatBytes(traffic.cumulative.up) : '—' },
+          { label: '下行', value: traffic?.cumulative.status === 'ok' ? formatBytes(traffic.cumulative.down) : '—' },
+          ...data.meta,
+        ],
+      },
+    };
+  });
 }
 
 function isSystemDirectOutbound(outbound: Pick<Outbound, 'tag'>) {
@@ -183,7 +219,7 @@ export function buildInboundTagLookup(inbounds: Inbound[]): Map<string, Inbound>
   return lookup;
 }
 
-function buildTopologyLookup(inbounds: Inbound[], outbounds: Outbound[], trafficSnapshot?: TrafficV2Snapshot): TopologyLookup {
+function buildTopologyLookup(inbounds: Inbound[], outbounds: Outbound[]): TopologyLookup {
   const inboundById = new Map<number, Inbound>();
   const clientsByInboundId = new Map<number, Map<number, Client>>();
   const clientInboundById = new Map<number, Inbound>();
@@ -202,12 +238,6 @@ function buildTopologyLookup(inbounds: Inbound[], outbounds: Outbound[], traffic
     outboundById: buildOutboundIdLookup(outbounds),
     clientsByInboundId,
     clientInboundById,
-    trafficByClientID: new Map(
-      (trafficSnapshot?.clients || []).map((client) => [
-        client.id,
-        { up: client.cumulative.up, down: client.cumulative.down },
-      ]),
-    ),
   };
 }
 
@@ -343,12 +373,17 @@ function buildInboundNode(inbound: Inbound, y: number): Node<TopologyNodeData> {
   return {
     id: inboundNodeId(inbound),
     type: 'topologyNode',
+    deletable: false,
     position: { x: inboundX, y },
     data: {
       kind: 'inbound',
       title: inbound.remark || generated,
       subtitle: generated,
       enabled: inbound.enabled !== false,
+      resourceId: inbound.id,
+      resourceTag: generated,
+      inboundId: inbound.id,
+      clientCount: (inbound.clients || []).length,
       meta: [
         { label: '协议', value: inbound.protocol || '-' },
         { label: '内核', value: coreLabel(inboundCore(inbound)) },
@@ -361,24 +396,21 @@ function buildInboundNode(inbound: Inbound, y: number): Node<TopologyNodeData> {
   };
 }
 
-function buildClientNode(
-  client: Client,
-  inbound: Inbound,
-  y: number,
-  traffic?: { up: number; down: number },
-): Node<TopologyNodeData> {
+function buildClientNode(client: Client, inbound: Inbound, y: number): Node<TopologyNodeData> {
   return {
     id: clientNodeId(client),
     type: 'topologyNode',
+    deletable: false,
     position: { x: clientX, y },
     data: {
       kind: 'client',
       title: client.email || `client-${client.id}`,
       subtitle: inbound.remark || generatedInboundTag(inbound),
       enabled: client.enabled !== false,
+      resourceId: client.id,
+      inboundId: inbound.id,
+      clientId: client.id,
       meta: [
-        { label: '上行', value: formatBytes(traffic?.up ?? 0) },
-        { label: '下行', value: formatBytes(traffic?.down ?? 0) },
         { label: '限额', value: client.traffic_limit ? formatBytes(client.traffic_limit) : '不限制' },
       ],
     },
@@ -389,12 +421,16 @@ function buildOutboundNode(outbound: Outbound, y: number): Node<TopologyNodeData
   return {
     id: outboundNodeId(outbound.tag),
     type: 'topologyNode',
+    deletable: false,
     position: { x: outboundX, y },
     data: {
       kind: 'outbound',
       title: outbound.tag,
       subtitle: outbound.remark || undefined,
       enabled: outbound.enabled !== false,
+      resourceId: outbound.id,
+      resourceTag: outbound.tag,
+      outboundId: outbound.id,
       meta: [
         { label: '协议', value: outbound.protocol || '-' },
         { label: '内核', value: outboundSupportedCores(outbound).map(coreLabel).join(' / ') || '-' },
@@ -409,6 +445,7 @@ function buildMissingInboundNode(key: string, title: string, y: number, subtitle
   return {
     id: missingInboundNodeId(key),
     type: 'topologyNode',
+    deletable: false,
     position: { x: inboundX, y },
     data: {
       kind: 'missing-inbound',
@@ -432,6 +469,7 @@ function buildMissingClientNode(rule: RoutingRule, source: RoutingSource, y: num
   return {
     id: missingClientNodeId(rule),
     type: 'topologyNode',
+    deletable: false,
     position: { x: clientX, y },
     data: {
       kind: 'missing-client',
@@ -452,6 +490,7 @@ function buildMissingOutboundNode(tag: string, y: number, subtitle?: string): No
   return {
     id: outboundNodeId(tag),
     type: 'topologyNode',
+    deletable: false,
     position: { x: outboundX, y },
     data: {
       kind: 'missing-outbound',
@@ -485,21 +524,22 @@ function buildClientEdge(inbound: Inbound, client: Client): Edge<TopologyEdgeDat
       strokeDasharray: '4 4',
       opacity: inbound.enabled !== false && client.enabled !== false ? 0.46 : 0.22,
     },
+    reconnectable: false,
+    deletable: false,
   };
 }
 
-function buildDefaultDirectEdge(inbound: Inbound, directEnabled: boolean): Edge<TopologyEdgeData> {
-  const enabled = inbound.enabled !== false && directEnabled;
+function buildDefaultEdge(id: string, source: string, outbound: Outbound, enabled: boolean, label: string): Edge<TopologyEdgeData> {
   return {
-    id: `default-direct-${inbound.id}`,
-    source: inboundNodeId(inbound),
-    target: outboundNodeId('direct'),
+    id,
+    source,
+    target: outboundNodeId(outbound.tag),
     type: 'smoothstep',
     animated: false,
-    label: '默认出站',
+    label,
     data: {
       kind: 'default-direct',
-      label: '默认出站',
+      label,
       enabled,
     },
     style: {
@@ -507,28 +547,8 @@ function buildDefaultDirectEdge(inbound: Inbound, directEnabled: boolean): Edge<
       strokeDasharray: '8 6',
       opacity: enabled ? 0.58 : 0.32,
     },
-  };
-}
-
-function buildClientDefaultDirectEdge(client: Client, directEnabled: boolean): Edge<TopologyEdgeData> {
-  const enabled = client.enabled !== false && directEnabled;
-  return {
-    id: `default-direct-client-${client.id}`,
-    source: clientNodeId(client),
-    target: outboundNodeId('direct'),
-    type: 'smoothstep',
-    animated: false,
-    label: '继承默认出站',
-    data: {
-      kind: 'default-direct',
-      label: '继承默认出站',
-      enabled,
-    },
-    style: {
-      stroke: '#64748b',
-      strokeDasharray: '8 6',
-      opacity: enabled ? 0.42 : 0.24,
-    },
+    reconnectable: false,
+    deletable: false,
   };
 }
 
@@ -540,7 +560,7 @@ function buildRoutingEdge(rule: RoutingRule, source: RoutingSource, targetId: st
     source: source.nodeId,
     target: targetId,
     type: 'smoothstep',
-    animated: enabled,
+    animated: false,
     label: routeEdgeLabel(rule, explicitInbound),
     data: {
       kind,
@@ -555,6 +575,8 @@ function buildRoutingEdge(rule: RoutingRule, source: RoutingSource, targetId: st
       strokeDasharray: enabled ? undefined : '6 5',
       opacity: enabled ? 0.82 : 0.36,
     },
+    reconnectable: true,
+    deletable: true,
   };
 }
 

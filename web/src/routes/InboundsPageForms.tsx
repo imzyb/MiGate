@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import type { UseFormRegisterReturn } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
+import QRCode from 'qrcode';
 import { getAPIErrorMessage } from '../api/client';
 import { api } from '../api/endpoints';
 import type { Client, CreateClientResponse, CreateInboundResponse, Inbound } from '../api/types';
@@ -121,6 +122,10 @@ export function InboundModal({ inbound, onClose, onSaved }: { inbound: Inbound |
   const [templateId, setTemplateId] = useState<TemplateSelectValue>('recommended');
   const [createClientWithNode, setCreateClientWithNode] = useState(true);
   const [credentialOpen, setCredentialOpen] = useState(false);
+  const [createdResult, setCreatedResult] = useState<{ inbound: Inbound; client?: Client; response: unknown; warning: string } | null>(null);
+  const [createdLink, setCreatedLink] = useState('');
+  const [createdLinkFailed, setCreatedLinkFailed] = useState(false);
+  const [createdQRCode, setCreatedQRCode] = useState('');
   const form = useForm<InboundInput, unknown, InboundValues>({
     resolver: zodResolver(inboundSchema),
     defaultValues: inbound ? inboundFormValues(inbound) : undefined,
@@ -138,6 +143,22 @@ export function InboundModal({ inbound, onClose, onSaved }: { inbound: Inbound |
     setCreateClientWithNode(!inbound.id);
     setTemplateId(inbound.id ? 'keep' : 'recommended');
   }, [inbound, form, clientForm]);
+  useEffect(() => {
+    let active = true;
+    setCreatedLink('');
+    setCreatedLinkFailed(false);
+    setCreatedQRCode('');
+    const client = createdResult?.client;
+    if (!client || !supportsInboundShareLink(createdResult?.inbound.protocol || '')) return () => { active = false; };
+    api.subscriptionLink(client.subscription_token || client.uuid)
+      .then((link) => {
+        if (!active) return;
+        setCreatedLink(link);
+        setCreatedLinkFailed(!link);
+      })
+      .catch(() => { if (active) setCreatedLinkFailed(true); });
+    return () => { active = false; };
+  }, [createdResult]);
   const protocol = form.watch('protocol');
   const network = form.watch('network');
   const security = form.watch('security');
@@ -240,6 +261,14 @@ export function InboundModal({ inbound, onClose, onSaved }: { inbound: Inbound |
     onSuccess: (response) => {
       const warning = coreApplyWarning(response, '节点已保存，但核心配置未生效');
       trackCoreApplyJobsFromResponse(response, showToast, text);
+      if (!inbound?.id) {
+        const payload = response as { inbound?: Inbound } & Inbound;
+        const createdInbound = payload.inbound || payload;
+        setCreatedResult({ inbound: createdInbound, client: createdInbound.clients?.[0], response, warning });
+        showToast(text(warning || '节点已保存'), warning ? coreApplyWarningTone(response) : 'success');
+        onSaved();
+        return;
+      }
       showToast(text(warning || '节点已保存'), warning ? coreApplyWarningTone(response) : 'success');
       onSaved();
       onClose();
@@ -271,16 +300,42 @@ export function InboundModal({ inbound, onClose, onSaved }: { inbound: Inbound |
   return (
     <Modal
       open={!!inbound}
-      title={text(inbound?.id ? '编辑节点' : '新增节点')}
+      title={text(createdResult ? '节点创建成功' : inbound?.id ? '编辑节点' : '新增节点')}
       onClose={close}
       panelClassName="inbound-modal-panel"
       footer={
-        <>
-          <button className="btn secondary" onClick={close}>{text('取消')}</button>
-          <SpinnerButton className="btn primary" loading={save.isPending} onClick={submitInbound}>{text('保存')}</SpinnerButton>
-        </>
+        createdResult
+          ? <button className="btn primary" onClick={close}>{text('完成')}</button>
+          : <><button className="btn secondary" onClick={close}>{text('取消')}</button><SpinnerButton className="btn primary" loading={save.isPending} onClick={submitInbound}>{text('保存')}</SpinnerButton></>
       }
     >
+      {createdResult ? (
+        <CreatedInboundResult
+          inbound={createdResult.inbound}
+          client={createdResult.client}
+          link={createdLink}
+          linkFailed={createdLinkFailed}
+          qrCode={createdQRCode}
+          warning={createdResult.warning}
+          response={createdResult.response}
+          onCopy={async () => {
+            try {
+              await copyToClipboard(createdLink);
+              showToast(text('节点链接已复制'), 'success');
+            } catch {
+              showToast(text('复制失败'), 'error');
+            }
+          }}
+          onShowQRCode={async () => {
+            try {
+              setCreatedQRCode(await QRCode.toDataURL(createdLink, { margin: 1, width: 240 }));
+            } catch {
+              showToast(text('生成二维码失败'), 'error');
+            }
+          }}
+          text={text}
+        />
+      ) : (
       <div className="inbound-config-shell">
         <aside className="template-panel inbound-config-sidebar">
           <div className="form-section-heading">
@@ -645,8 +700,69 @@ export function InboundModal({ inbound, onClose, onSaved }: { inbound: Inbound |
           </section>
         </div>
       </div>
+      )}
     </Modal>
   );
+}
+
+function CreatedInboundResult({ inbound, client, link, linkFailed, qrCode, warning, response, onCopy, onShowQRCode, text }: {
+  inbound: Inbound;
+  client?: Client;
+  link: string;
+  linkFailed: boolean;
+  qrCode: string;
+  warning: string;
+  response: unknown;
+  onCopy: () => void;
+  onShowQRCode: () => void;
+  text: (value: string) => string;
+}) {
+  const applyState = createdApplyState(response, warning, text);
+  return (
+    <div className="grid gap-4">
+      <div className="rounded-lg border border-panel-line bg-panel-soft p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="text-lg font-semibold">{inbound.remark || inbound.protocol}</div>
+            <div className="mt-1 text-sm text-panel-muted">{inbound.protocol.toUpperCase()} · {inbound.network.toUpperCase()} · {inbound.security.toUpperCase()}</div>
+          </div>
+          <span className={'status-badge ' + applyState.className}>{text(applyState.label)}</span>
+        </div>
+        <div className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
+          <div><span className="text-panel-muted">{text('端口')}</span><strong className="ml-2">{inbound.port}</strong></div>
+          <div><span className="text-panel-muted">{text('核心')}</span><strong className="ml-2">{inbound.core || '-'}</strong></div>
+          {client ? <div className="sm:col-span-2"><span className="text-panel-muted">{text('客户端')}</span><strong className="ml-2">{client.email}</strong></div> : null}
+        </div>
+        {warning ? <div className="mt-3 text-xs leading-5 text-panel-muted">{text(warning)}</div> : null}
+      </div>
+      {client && supportsInboundShareLink(inbound.protocol) ? (
+        <div className="grid gap-3">
+          <div className="text-sm font-medium">{text('客户端连接信息')}</div>
+          {link ? <div className="break-all rounded-md border border-panel-line px-3 py-2 text-xs text-panel-muted">{link}</div> : <div role="status" className="text-sm text-panel-muted">{text(linkFailed ? '获取节点链接失败' : '正在生成节点链接')}</div>}
+          <div className="flex flex-wrap gap-2">
+            <button className="btn secondary" disabled={!link} onClick={onCopy}><Copy className="h-4 w-4" /> {text('复制节点链接')}</button>
+            <button className="btn secondary" disabled={!link} onClick={onShowQRCode}><Link2 className="h-4 w-4" /> {text('显示二维码')}</button>
+          </div>
+          {qrCode ? <div className="flex justify-center rounded-lg border border-panel-line p-4"><img src={qrCode} alt={text('节点二维码')} width={240} height={240} /></div> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function createdApplyState(response: unknown, warning: string, text: (value: string) => string): { label: string; className: string } {
+  const value = response && typeof response === 'object' ? response as {
+    auto_apply?: Record<string, { status?: string }>;
+    pending_apply?: boolean;
+    pending_apply_error?: string;
+    change_detection_error?: unknown;
+  } : {};
+  if (coreApplyWarningTone(response) === 'error') return { label: '应用失败', className: 'status-off' };
+  const applying = Object.values(value.auto_apply || {}).some((job) => ['queued', 'running', 'retrying'].includes(String(job?.status || '').toLowerCase()));
+  if (applying) return { label: '正在应用配置', className: 'status-off' };
+  if (value.pending_apply_error || value.change_detection_error) return { label: text('需要检查'), className: 'status-off' };
+  if (value.pending_apply) return { label: '等待应用', className: 'status-off' };
+  return warning ? { label: text('需要检查'), className: 'status-off' } : { label: '配置已应用', className: 'status-on' };
 }
 
 export function ClientModal({ inbound, client, onClose, onSaved }: { inbound: Inbound | null; client?: Client; onClose: () => void; onSaved: () => void }) {

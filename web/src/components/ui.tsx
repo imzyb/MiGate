@@ -1,7 +1,9 @@
-import { Children, createContext, isValidElement, useCallback, useContext, useState } from 'react';
+import { Children, createContext, isValidElement, useCallback, useContext, useEffect, useState } from 'react';
 import { CheckCircle2, Info, Loader2, X, XCircle } from 'lucide-react';
 import clsx from 'clsx';
 import { useI18n } from '../lib/i18n';
+import { get, setOneTimeTOTPCode } from '../api/client';
+import { sessionEndpoint } from '../api/session';
 
 type ToastAction = { label: string; onClick: () => void };
 type Toast = { id: number; title: string; tone: 'success' | 'error' | 'info'; action?: ToastAction };
@@ -63,12 +65,22 @@ const ConfirmContext = createContext<(input: Omit<ConfirmState, 'resolve'>) => P
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   const { t, text } = useI18n();
   const [state, setState] = useState<ConfirmState | null>(null);
+  const [totpEnabled, setTotpEnabled] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
+  useEffect(() => {
+    void get<{ auth_enabled: boolean; authenticated: boolean; totp_enabled?: boolean }>(sessionEndpoint).then((result) => setTotpEnabled(result.totp_enabled === true && result.authenticated)).catch(() => setTotpEnabled(false));
+    const update = (event: Event) => setTotpEnabled((event as CustomEvent<boolean>).detail);
+    window.addEventListener('migate-totp-status', update);
+    return () => window.removeEventListener('migate-totp-status', update);
+  }, []);
   const confirm = useCallback((input: Omit<ConfirmState, 'resolve'>) => {
     return new Promise<boolean>((resolve) => setState({ ...input, resolve }));
   }, []);
   const close = (value: boolean) => {
+    if (value && totpEnabled) setOneTimeTOTPCode(totpCode);
     state?.resolve(value);
     setState(null);
+    setTotpCode('');
   };
   return (
     <ConfirmContext.Provider value={confirm}>
@@ -80,6 +92,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
               <div>
                 <h2 className="text-base font-semibold text-panel-text">{text(state.title)}</h2>
                 {state.description ? <p className="mt-2 text-sm leading-6 text-panel-muted">{text(state.description)}</p> : null}
+                {totpEnabled ? <label className="mt-4 grid gap-1.5 text-sm"><span>{text('TOTP 验证码或恢复码')}</span><input autoComplete="one-time-code" value={totpCode} onChange={(event) => setTotpCode(event.target.value)} /></label> : null}
               </div>
               <button className="icon-button" onClick={() => close(false)}>
                 <X className="h-4 w-4" />
@@ -89,7 +102,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
               <button className="btn secondary" onClick={() => close(false)}>
                 {t('cancel')}
               </button>
-              <button className={clsx('btn', state.tone === 'danger' ? 'danger' : 'primary')} onClick={() => close(true)}>
+              <button className={clsx('btn', state.tone === 'danger' ? 'danger' : 'primary')} disabled={totpEnabled && !totpCode.trim()} onClick={() => close(true)}>
                 {t('confirm')}
               </button>
             </div>

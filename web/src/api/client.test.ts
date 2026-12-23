@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { api } from './endpoints';
-import { ApiError, appPath, basePath, apiFetch, getAPIErrorMessage } from './client';
+import { ApiError, appPath, basePath, apiFetch, getAPIErrorMessage, setOneTimeTOTPCode, setTOTPEnabled } from './client';
 
 describe('api client', () => {
   it('detects base path from panel routes', () => {
@@ -32,6 +32,12 @@ describe('api client', () => {
     expect(basePath()).toBe('/panel');
     expect(appPath('/api/singbox/status')).toBe('/panel/api/singbox/status');
 
+    window.history.replaceState({}, '', '/operations/core/singbox');
+    expect(appPath('/api/singbox/status')).toBe('/api/singbox/status');
+
+    window.history.replaceState({}, '', '/foo/panel/operations/core/singbox');
+    expect(appPath('/api/singbox/status')).toBe('/foo/panel/api/singbox/status');
+
     window.history.replaceState({}, '', '/foo/panel/inbounds');
     expect(basePath()).toBe('/foo/panel');
     expect(appPath('/api/inbounds')).toBe('/foo/panel/api/inbounds');
@@ -43,6 +49,33 @@ describe('api client', () => {
     expect(basePath()).toBe('/panel');
     expect(appPath('/api/routing-rules')).toBe('/panel/api/routing-rules');
     window.__MIGATE_BASE_PATH__ = undefined;
+  });
+
+  it('sends actual activity filter and pagination values under the panel base path', async () => {
+    window.history.replaceState({}, '', '/panel/operations/activity');
+    const fetchMock = vi.fn(async () => Response.json({ items: [], page: 2, page_size: 50, total: 0, total_pages: 0 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await api.activity('failed', 2, 50);
+      expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/panel/api/activity?filter=failed&page=2&page_size=50', expect.anything());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('sends TOTP only on protected writes and consumes the supplied code', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ status: 'ok' }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    setTOTPEnabled(true);
+    setOneTimeTOTPCode('123456');
+    await api.xrayApply();
+    const protectedRequest = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    expect(new Headers(protectedRequest?.headers).get('X-MiGate-TOTP')).toBe('123456');
+    await api.verifyBackup(5);
+    const readOnlyRequest = fetchMock.mock.calls[1]?.[1] as RequestInit | undefined;
+    expect(new Headers(readOnlyRequest?.headers).get('X-MiGate-TOTP')).toBeNull();
+    setTOTPEnabled(false);
+    vi.unstubAllGlobals();
   });
 
   it('prefers standard backend error message', async () => {
@@ -130,13 +163,23 @@ describe('api client', () => {
   it('unwraps routing rule save responses', async () => {
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       expect(init?.method).toBe('POST');
-      return new Response(JSON.stringify({ rule: { id: 3, inbound_tag: 'edge', outbound_tag: 'direct', enabled: true }, xray: { status: 'applied' } }), { status: 201, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({
+        rule: { id: 3, inbound_tag: 'edge', outbound_tag: 'direct', enabled: true },
+        config_changed: true,
+        pending_apply: true,
+        pending_cores: ['xray'],
+        auto_apply: { xray: { id: 'job-1', status: 'queued' } },
+      }), { status: 201, headers: { 'content-type': 'application/json' } });
     });
     vi.stubGlobal('fetch', fetchMock);
     await expect(api.createRoutingRule({ inbound_tag: 'edge', outbound_tag: 'direct', enabled: true })).resolves.toMatchObject({
       id: 3,
       inbound_tag: 'edge',
       outbound_tag: 'direct',
+      config_changed: true,
+      pending_apply: true,
+      pending_cores: ['xray'],
+      auto_apply: { xray: { id: 'job-1', status: 'queued' } },
     });
     vi.unstubAllGlobals();
   });

@@ -67,7 +67,7 @@ export default function RoutingPage() {
     onError: (error) => showToast(errorMessage(error, text('更新路由规则失败')), 'error'),
   });
   const reorder = useMutation({
-    mutationFn: api.reorderRoutingRules,
+    mutationFn: (ids: number[]) => api.reorderRoutingRules(ids),
     onSuccess: (response) => {
       if (!showCoreApplyWarning(response, '规则已保存，但核心配置未生效', showToast, text)) {
         showToast(text('路由顺序已保存'), 'success');
@@ -285,9 +285,10 @@ function RoutingModal({ rule, outbounds, inbounds, onClose, onSaved }: { rule: R
               <Field label={text('协议匹配')} help={text('支持按连接协议匹配。')}>
                 <input placeholder="dns, bittorrent" {...form.register('protocol')} />
               </Field>
-              <Field label={text('规则集')} help={text('会保存到规则；部分核心配置生成暂不完整写入 rule_set，请应用前核对生成配置。')}>
-                <input placeholder="geosite-category-ads-all" {...form.register('rule_set')} />
-              </Field>
+              <div className="rounded-md border border-panel-line bg-panel-soft p-3 text-xs leading-5 text-panel-muted">
+                <div className="font-medium text-panel-text">{text('规则集')}</div>
+                <div className="mt-1">{text('规则集暂未接入双核心配置生成。请使用域名、IP 或协议条件，避免保存后与实际运行配置不一致。')}</div>
+              </div>
             </div>
           </details>
           {visibleDiagnostics.length ? <RoutingDiagnosticsPanel items={visibleDiagnostics} text={text} /> : null}
@@ -906,14 +907,14 @@ export function outboundSelectionOptions(outbounds: Outbound[], proxyLookup = ne
     });
 }
 
-function requiredRouteCores(inbounds: Inbound[], inboundID: number, inboundTag: string, clientID: number) {
+export function requiredRouteCores(inbounds: Inbound[], inboundID: number, inboundTag: string, clientID: number) {
   if (clientID > 0) {
     const found = findClientById(inbounds, clientID);
     return found ? [inboundCore(found.inbound)] : [];
   }
   const lookup = buildInboundLookup(inbounds);
   const selected = inboundID > 0 ? inbounds.find((inbound) => inbound.id === inboundID) : inboundTag ? lookup.get(inboundTag) : undefined;
-  const sourceInbounds = selected ? [selected] : inboundTag ? [] : inbounds;
+  const sourceInbounds = selected ? [selected] : inboundID > 0 || inboundTag ? [] : inbounds;
   return Array.from(new Set(sourceInbounds.map(inboundCore)));
 }
 

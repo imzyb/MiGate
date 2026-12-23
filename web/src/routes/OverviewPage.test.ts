@@ -158,11 +158,11 @@ describe('OverviewPage traffic stream', () => {
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
     const isFetchingSpy = vi.spyOn(queryClient, 'isFetching').mockReturnValue(0);
     const nowSpy = vi.spyOn(Date, 'now');
-    nowSpy.mockReturnValueOnce(1000).mockReturnValueOnce(2000).mockReturnValueOnce(7000).mockReturnValueOnce(7000);
+    nowSpy.mockReturnValue(1000);
 
     function Probe() {
-      useTrafficStream(true);
-      return null;
+      const connected = useTrafficStream(true);
+      return createElement('span', null, connected ? 'connected' : 'disconnected');
     }
 
     container = document.createElement('div');
@@ -175,13 +175,21 @@ describe('OverviewPage traffic stream', () => {
     expect(instances).toHaveLength(1);
     expect(instances[0].onerror).toBeNull();
     expect(instances[0].close).not.toHaveBeenCalled();
+    expect(instances[0].listeners.get('open')).toHaveLength(1);
     expect(instances[0].listeners.get('stream-error')).toHaveLength(1);
     expect(instances[0].listeners.get('error')).toHaveLength(1);
+
+    act(() => {
+      instances[0].listeners.get('open')?.[0](new Event('open'));
+    });
+    expect(container.textContent).toBe('connected');
+    nowSpy.mockReturnValue(7000);
 
     act(() => {
       instances[0].listeners.get('stream-error')?.[0](new Event('stream-error'));
       instances[0].listeners.get('stream-error')?.[0](new Event('stream-error'));
     });
+    expect(container.textContent).toBe('disconnected');
     expect(isFetchingSpy).toHaveBeenCalledWith({ queryKey: ['traffic-v2-snapshot'] });
     expect(invalidateSpy).toHaveBeenCalledTimes(1);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['traffic-v2-snapshot'] });
@@ -189,9 +197,18 @@ describe('OverviewPage traffic stream', () => {
     act(() => {
       instances[0].listeners.get('stream-error')?.[0](new Event('stream-error'));
     });
+    nowSpy.mockReturnValue(12000);
+    act(() => {
+      instances[0].listeners.get('stream-error')?.[0](new Event('stream-error'));
+    });
     expect(invalidateSpy).toHaveBeenCalledTimes(2);
+    act(() => {
+      instances[0].listeners.get('patch')?.[0]({ data: '{}' } as MessageEvent);
+    });
+    expect(container.textContent).toBe('connected');
 
     act(() => root?.unmount());
+    expect(instances[0].removeEventListener).toHaveBeenCalledWith('open', expect.any(Function));
     expect(instances[0].removeEventListener).toHaveBeenCalledWith('snapshot', expect.any(Function));
     expect(instances[0].removeEventListener).toHaveBeenCalledWith('error', expect.any(Function));
     expect(instances[0].removeEventListener).toHaveBeenCalledWith('stream-error', expect.any(Function));

@@ -6,7 +6,7 @@ import { ConfirmProvider, ToastProvider } from '../components/ui';
 import type { Client, Inbound } from '../api/types';
 import { I18nProvider } from '../lib/i18n';
 import { createDefaultInbound } from './InboundsPage';
-import { ClientModal, InboundModal } from './InboundsPageForms';
+import { ClientModal, InboundModal, createdApplyState } from './InboundsPageForms';
 
 const apiMock = vi.hoisted(() => ({
   certStatus: vi.fn(async () => ({ issued: false, cert_path: '', key_path: '', domain: '' })),
@@ -14,6 +14,7 @@ const apiMock = vi.hoisted(() => ({
   createInbound: vi.fn(async (body): Promise<unknown> => ({ inbound: { id: 99, clients: [], ...body } })),
   updateInbound: vi.fn(async (_id, body) => ({ inbound: body })),
   createClient: vi.fn(async (_inboundId, body): Promise<unknown> => ({ client: { id: 7, inbound_id: _inboundId, ...body } })),
+  subscriptionLink: vi.fn(async (token) => 'vless://' + token),
   updateClient: vi.fn(async (_inboundId, id, body) => ({ client: { id, inbound_id: _inboundId, ...body } })),
 }));
 
@@ -35,6 +36,15 @@ afterEach(() => {
 });
 
 describe('inbound and client modal credential behavior', () => {
+  it('shows a single create-result state for applied, applying, pending, and failed configs', () => {
+    const text = (value: string) => value;
+    expect(createdApplyState({ applied: true }, '', text).label).toBe('配置已应用');
+    expect(createdApplyState({ config_changed: true, auto_apply: { xray: { status: 'running' } } }, '正在同步核心配置', text).label).toBe('正在应用配置');
+    expect(createdApplyState({ pending_apply: true }, '需点击核心页应用配置', text).label).toBe('等待应用');
+    expect(createdApplyState({ config_changed: false, pending_apply: true }, '', text).label).toBe('等待应用');
+    expect(createdApplyState({ applied: false }, '核心应用失败：invalid config', text).label).toBe('应用失败');
+  });
+
   it('keeps client UUID stable across parent rerenders and inbound object reference changes', () => {
     const inbound = inboundWithClient();
     const client = inbound.clients![0];
@@ -117,7 +127,29 @@ describe('inbound and client modal credential behavior', () => {
     clickButtonByText('保存');
 
     await waitForText('节点已保存');
+    await waitForText('节点创建成功');
+    await waitForText('配置已应用');
     expect(document.body.textContent).not.toContain('sing-box 配置未生效');
+  });
+
+  it('shows the created client link and QR code in the success result', async () => {
+    apiMock.createInbound.mockResolvedValueOnce({
+      created: true,
+      applied: true,
+      inbound: {
+        ...createDefaultInbound(),
+        id: 99,
+        clients: [{ id: 17, inbound_id: 99, email: 'phone', uuid: 'uuid', subscription_token: 'share-token', enabled: true }],
+      },
+    });
+    renderModal(<InboundModal inbound={createDefaultInbound()} onClose={() => undefined} onSaved={() => undefined} />);
+
+    changeValue(inputByLabel('名称'), 'edge');
+    clickButtonByText('保存');
+    await vi.waitFor(() => expect(apiMock.createInbound).toHaveBeenCalled());
+    await waitForText('vless://share-token');
+    clickButtonByText('显示二维码');
+    await vi.waitFor(() => expect(document.querySelector('img[alt="节点二维码"]')).not.toBeNull());
   });
 
   it('fills the TLS SNI and WS/H2 host with the settings certificate domain when attaching the certificate', async () => {

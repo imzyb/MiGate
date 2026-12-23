@@ -4,6 +4,56 @@ export interface Session {
   username: string;
   revoked: boolean;
   default_password: boolean;
+  totp_enabled?: boolean;
+}
+
+export interface MaintenanceOperation {
+  id: number;
+  type: string;
+  target?: string;
+  requested_by?: string;
+  status: string;
+  stage?: string;
+  progress: number;
+  detail?: string;
+  error_code?: string;
+  related_revision_id?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ActivityEntry =
+  | { kind: 'task'; item: MaintenanceOperation }
+  | { kind: 'config'; item: Omit<ConfigRevision, 'cores' | 'attempts'> & { cores?: Array<Pick<ConfigRevisionCore, 'core'>> } }
+  | { kind: 'audit'; item: AuditEvent };
+
+export interface ActivityPage {
+  items: Array<ActivityEntry & { id: number; created_at: string; status: string }>;
+  page: number;
+  page_size: number;
+  total: number;
+  total_pages: number;
+}
+
+export interface AuditEvent {
+  id: number;
+  actor: string;
+  action: string;
+  target?: string;
+  outcome: string;
+  request_id?: string;
+  error_code?: string;
+  detail?: string;
+  created_at: string;
+}
+
+export interface BackupArtifact {
+  id: number;
+  name: string;
+  size: number;
+  sha256: string;
+  status: string;
+  created_at: string;
 }
 
 export interface Client {
@@ -137,6 +187,41 @@ export interface Outbound {
   settings_json?: string;
   last_seen_at?: string;
   [key: string]: unknown;
+}
+
+export interface OutboundCapability {
+  protocol: string;
+  supported_cores: Array<'xray' | 'sing-box' | string>;
+  support_level: 'builtin' | 'full' | 'basic' | 'none' | string;
+  credential_fields: string[];
+  networks?: string[];
+  securities?: string[];
+  advanced_fields?: string[];
+  import_schemes?: string[];
+  unsupported_reasons?: string[];
+}
+
+export interface ParsedOutboundLink {
+  identity?: string;
+  remark?: string;
+  protocol: string;
+  address: string;
+  port: number;
+  username?: string;
+  password?: string;
+  raw_link?: string;
+  settings_json?: string;
+}
+
+export interface OutboundLinkPreview {
+  nodes: ParsedOutboundLink[];
+  skipped: Array<{ raw: string; reason: string; protocol?: string }>;
+}
+
+export interface OutboundLinkImportResult {
+  outbounds?: Outbound[];
+  outbound?: Outbound;
+  imported: number;
 }
 
 export interface OutboundSubscription {
@@ -319,6 +404,12 @@ export interface CoreActionResponse {
 
 export interface SingboxWriteResponse {
   applied?: boolean;
+  config_changed?: boolean;
+  changed_cores?: string[];
+  pending_apply?: boolean;
+  pending_cores?: string[];
+  auto_apply?: Record<string, CoreApplyJobStatus>;
+  auto_apply_error?: Record<string, { error?: string; detail?: string }>;
   error?: string;
   detail?: string;
   warnings?: string[];
@@ -408,6 +499,48 @@ export interface ConfigValidation {
   inbounds?: number;
   outbounds?: number;
   rules?: number;
+}
+
+export interface ConfigRevisionCore {
+  core: 'xray' | 'sing-box' | string;
+  generated_hash?: string;
+  validation_status: string;
+  apply_status: string;
+  verify_status: string;
+  rollback_status: string;
+  error?: string;
+  can_rollback: boolean;
+}
+
+export interface CoreApplyAttempt {
+  id: number;
+  core: string;
+  phase: string;
+  status: string;
+  detail?: string;
+  started_at: string;
+  finished_at?: string;
+}
+
+export interface ConfigRevision {
+  id: number;
+  parent_revision_id?: number;
+  reason: string;
+  source: string;
+  status: string;
+  config_version: number;
+  created_at: string;
+  completed_at?: string;
+  error?: string;
+  cores?: ConfigRevisionCore[];
+  attempts?: CoreApplyAttempt[];
+}
+
+export interface HealthCenterSummary {
+  overall_status: string;
+  xray: XrayDiagnostics;
+  singbox: SingboxDiagnostics;
+  recent_revisions: ConfigRevision[];
 }
 
 export interface DashboardSummary {
@@ -623,7 +756,6 @@ export interface VersionResponse {
 export interface Settings {
   panel_port?: number;
   panel_username?: string;
-  panel_password?: string;
   web_base_path?: string;
   public_host?: string;
   trust_proxy?: boolean;

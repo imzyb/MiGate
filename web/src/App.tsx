@@ -13,7 +13,7 @@ const InboundsPage = lazy(() => import('./routes/InboundsPage'));
 const OutboundsPage = lazy(() => import('./routes/OutboundsPage'));
 const RoutingPage = lazy(() => import('./routes/RoutingPage'));
 const TopologyPage = lazy(() => import('./routes/TopologyPage'));
-const CorePage = lazy(() => import('./routes/CorePage'));
+const OperationsCenterPage = lazy(() => import('./routes/OperationsCenterPage'));
 const SettingsPage = lazy(() => import('./routes/SettingsPage'));
 
 configureCoreApplyJobTracking(api.coreApplyJob);
@@ -33,11 +33,14 @@ export default function App() {
                   <Route path="outbounds" element={<OutboundsPage />} />
                   <Route path="routing" element={<RoutingPage />} />
                   <Route path="topology" element={<TopologyPage />} />
-                  <Route path="core" element={<Navigate to="/core/xray" replace />} />
-                  <Route path="core/xray" element={<CorePage core="xray" />} />
-                  <Route path="core/singbox" element={<CorePage core="singbox" />} />
-                  <Route path="xray" element={<Navigate to="/core/xray" replace />} />
-                  <Route path="singbox" element={<Navigate to="/core/singbox" replace />} />
+                  <Route path="operations/*" element={<OperationsCenterPage />} />
+                  <Route path="core" element={<Navigate to="/operations" replace />} />
+                  <Route path="core/xray" element={<Navigate to="/operations/core/xray" replace />} />
+                  <Route path="core/singbox" element={<Navigate to="/operations/core/singbox" replace />} />
+                  <Route path="health-center" element={<Navigate to="/operations" replace />} />
+                  <Route path="maintenance" element={<Navigate to="/operations/core/xray#backups" replace />} />
+                  <Route path="xray" element={<Navigate to="/operations/core/xray" replace />} />
+                  <Route path="singbox" element={<Navigate to="/operations/core/singbox" replace />} />
                   <Route path="settings" element={<SettingsPage />} />
                 </Route>
               </Route>
