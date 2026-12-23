@@ -87,7 +87,7 @@ describe('Operations Center', () => {
     vi.mocked(api.xrayDiagnostics).mockResolvedValue({ ...diagnostics, config_valid: false, config_error: 'configuration invalid' });
     await render('/health-center');
     await waitForRoute('/operations');
-    await click('高级详情');
+    await click('查看诊断');
     await waitForRoute('/operations?view=diagnostics');
     await waitFor(() => expect(container?.querySelector('.core-diagnostics-card')?.textContent).toContain('configuration invalid'));
   });

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, NavLink, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, ChevronDown, Download, FileText, Play, RefreshCw, RotateCcw, ShieldCheck, Square, Trash2, XCircle } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { getAPIErrorMessage } from '../api/client';
 import { api } from '../api/endpoints';
 import type { CoreActionResponse, CoreConfigPreview, CoreDiagnosticAction, CoreDiagnostics, CoreStatus } from '../api/types';
@@ -56,6 +56,7 @@ export default function CorePage({ core }: { core: CoreKey }) {
   const [submittedJob, setSubmittedJob] = useState<string>();
   const [applyPollingUntil, setApplyPollingUntil] = useState(0);
   const [showAdvancedMaintenance, setShowAdvancedMaintenance] = useState(false);
+  const maintenanceId = useId();
   const [params, setParams] = useSearchParams();
   const showRawDiagnostics = params.get('view') === 'diagnostics';
   const { status: statusQuery, diagnostics: diagnosticsQuery } = useCoreRuntime(core, applyPollingUntil);
@@ -160,16 +161,51 @@ export default function CorePage({ core }: { core: CoreKey }) {
       {statusQuery.isLoading ? <LoadingBlock /> : statusQuery.isError && !status ? (
         <div className="operations-surface"><Notice error="核心状态加载失败" retry={() => refreshQueries([statusQuery, diagnosticsQuery])} /></div>
       ) : <>
-        <CoreOverview status={status} diagnostics={diagnostics} preview={configPreview} fallbackVersion={versionQuery.data?.version} health={health} text={text}>
-          <div className="operations-core-actions">
-            <div>
-              <h3>{text('主操作')}</h3>
-              {health.tone !== 'ok' ? <p>{text(health.nextAction)}</p> : null}
-            </div>
-            <div className="core-action-row">
+        <CoreOverview label={label} status={status} diagnostics={diagnostics} preview={configPreview} fallbackVersion={versionQuery.data?.version} health={health} userSync={userSync} text={text}>
+          <div className="core-overview-toolbar">
+            <div className="core-overview-actions">
               {installed || diagnosticsQuery.isPending ? configActions : installAction}
-              <button className="btn secondary" aria-expanded={showRawDiagnostics} onClick={() => setParams(showRawDiagnostics ? {} : { view: 'diagnostics' }, { replace: true })}>{text('高级详情')}</button>
             </div>
+            <button className="core-overview-diagnostics" type="button" aria-expanded={showRawDiagnostics} onClick={() => {
+              const next = new URLSearchParams(params);
+              if (showRawDiagnostics) next.delete('view'); else next.set('view', 'diagnostics');
+              setParams(next, { replace: true });
+            }}>{text(showRawDiagnostics ? '收起诊断' : '查看诊断')}</button>
+          </div>
+          <button className="core-maintenance-toggle" type="button" aria-expanded={showAdvancedMaintenance} aria-controls={maintenanceId} onClick={() => setShowAdvancedMaintenance((value) => !value)}>
+            {text('高级维护')} <ChevronDown className="operations-chevron" aria-hidden="true" />
+          </button>
+          <div id={maintenanceId} hidden={!showAdvancedMaintenance}>
+            {showAdvancedMaintenance ? <div className="core-maintenance-groups">
+              <section className="core-maintenance-group">
+                <h3>{text('检查与更新')}</h3>
+                <div className="core-overview-actions">
+                  <SpinnerButton className="btn secondary" loading={validate.isPending} disabled={busy} onClick={() => { setSubmittedJob(undefined); validate.mutate(); }}><ShieldCheck className="h-4 w-4" /> {text('生成校验')}</SpinnerButton>
+                  <button className="btn secondary" onClick={() => refreshQueries([statusQuery, versionQuery, diagnosticsQuery, configPreviewQuery])}><RefreshCw className="h-4 w-4" /> {text('刷新')}</button>
+                  {installed ? installAction : null}
+                </div>
+              </section>
+              <section className="core-maintenance-group">
+                <h3>{text('影响服务的操作')}</h3>
+                <div className="core-overview-actions">
+                  <SpinnerButton className="btn danger ghost-danger" loading={maintenance.isPending && maintenance.variables?.run === endpoints.stop} disabled={busy || !installed} onClick={async () => {
+                    if (await confirm({ title: text(`停止 ${label} 核心？`), description: text('该操作会停止核心服务，入站连接会中断。'), tone: 'danger' })) {
+                      maintenance.mutate({ run: endpoints.stop, success: `${label} 已停止`, failure: `${label} 停止失败` });
+                    }
+                  }}><Square className="h-4 w-4" /> {text('停止核心')}</SpinnerButton>
+                  <SpinnerButton className="btn danger ghost-danger" loading={maintenance.isPending && maintenance.variables?.run === endpoints.uninstall} disabled={busy || !installed} onClick={async () => {
+                    if (await confirm({ title: text(`取消托管 ${label} 核心？`), description: text('该操作会停止并移除 MiGate 管理的 systemd 服务，保留核心二进制和配置。'), tone: 'danger' })) {
+                      maintenance.mutate({ run: endpoints.uninstall, success: `${label} 取消托管命令已执行`, failure: `${label} 取消托管失败` });
+                    }
+                  }}><Trash2 className="h-4 w-4" /> {text('取消托管核心')}</SpinnerButton>
+                  <SpinnerButton className="btn danger ghost-danger" loading={maintenance.isPending && maintenance.variables?.run === endpoints.delete} disabled={busy || !installed} onClick={async () => {
+                    if (await confirm({ title: text(`删除 ${label} 核心？`), description: text('该操作会停止服务并删除核心二进制，保留标准配置文件。'), tone: 'danger' })) {
+                      maintenance.mutate({ run: endpoints.delete, success: `${label} 删除命令已执行`, failure: `${label} 删除失败` });
+                    }
+                  }}><Trash2 className="h-4 w-4" /> {text('删除核心')}</SpinnerButton>
+                </div>
+              </section>
+            </div> : null}
           </div>
         </CoreOverview>
         {result ? (
@@ -184,10 +220,8 @@ export default function CorePage({ core }: { core: CoreKey }) {
           </Card>
         ) : null}
         {showRawDiagnostics ? <CoreDiagnosticsPanel diagnostics={diagnostics} loading={diagnosticsQuery.isLoading} error={diagnosticsQuery.error} onRefresh={() => refreshQuery(diagnosticsQuery)} text={text} /> : null}
-        <div className="operations-core-checks">
-          <CoreConfigSync preview={configPreview} loading={configPreviewQuery.isLoading} error={configPreviewQuery.error} onRefresh={() => refreshQueries([configQuery, configPreviewQuery])} text={text} />
-          <CorePortDiagnostics status={status} diagnostics={diagnostics} text={text} />
-        </div>
+        <CoreConfigSync preview={configPreview} loading={configPreviewQuery.isLoading} error={configPreviewQuery.error} onRefresh={() => refreshQueries([configQuery, configPreviewQuery])} text={text} />
+        <CorePortDiagnostics status={status} diagnostics={diagnostics} text={text} />
         {showRawDiagnostics ? (
           <>
             {status?.commands_executed?.length ? (
@@ -204,112 +238,77 @@ export default function CorePage({ core }: { core: CoreKey }) {
             </CoreDisclosure>
           </>
         ) : null}
-        <Card className="operations-core-maintenance p-4">
-          <div className="operations-section-heading">
-            <button className="btn secondary" aria-expanded={showAdvancedMaintenance} onClick={() => setShowAdvancedMaintenance((value) => !value)}>{text('高级维护')}</button>
-            <Link className="operations-text-link" to="/operations/activity?filter=config">{text('查看配置变更')}</Link>
-          </div>
-          {showAdvancedMaintenance ? (
-            <div className="core-action-row mt-3">
-              <SpinnerButton className="btn secondary" loading={validate.isPending} disabled={busy} onClick={() => { setSubmittedJob(undefined); validate.mutate(); }}><ShieldCheck className="h-4 w-4" /> {text('生成校验')}</SpinnerButton>
-              <button className="btn secondary" onClick={() => refreshQueries([statusQuery, versionQuery, diagnosticsQuery, configPreviewQuery])}><RefreshCw className="h-4 w-4" /> {text('刷新')}</button>
-              {installed ? installAction : null}
-              <SpinnerButton className="btn danger ghost-danger" loading={maintenance.isPending && maintenance.variables?.run === endpoints.stop} disabled={busy || !installed} onClick={async () => {
-                if (await confirm({ title: text(`停止 ${label} 核心？`), description: text('该操作会停止核心服务，入站连接会中断。'), tone: 'danger' })) {
-                  maintenance.mutate({ run: endpoints.stop, success: `${label} 已停止`, failure: `${label} 停止失败` });
-                }
-              }}><Square className="h-4 w-4" /> {text('停止核心')}</SpinnerButton>
-              <SpinnerButton className="btn danger ghost-danger" loading={maintenance.isPending && maintenance.variables?.run === endpoints.uninstall} disabled={busy || !installed} onClick={async () => {
-                if (await confirm({ title: text(`取消托管 ${label} 核心？`), description: text('该操作会停止并移除 MiGate 管理的 systemd 服务，保留核心二进制和配置。'), tone: 'danger' })) {
-                  maintenance.mutate({ run: endpoints.uninstall, success: `${label} 取消托管命令已执行`, failure: `${label} 取消托管失败` });
-                }
-              }}><Trash2 className="h-4 w-4" /> {text('取消托管核心')}</SpinnerButton>
-              <SpinnerButton className="btn danger ghost-danger" loading={maintenance.isPending && maintenance.variables?.run === endpoints.delete} disabled={busy || !installed} onClick={async () => {
-                if (await confirm({ title: text(`删除 ${label} 核心？`), description: text('该操作会停止服务并删除核心二进制，保留标准配置文件。'), tone: 'danger' })) {
-                  maintenance.mutate({ run: endpoints.delete, success: `${label} 删除命令已执行`, failure: `${label} 删除失败` });
-                }
-              }}><Trash2 className="h-4 w-4" /> {text('删除核心')}</SpinnerButton>
-            </div>
-          ) : null}
-        </Card>
       </>}
     </div>
   );
 }
 
-function CoreOverview({ status, diagnostics, preview, fallbackVersion, health, text, children }: { children: ReactNode; status?: CoreStatus; diagnostics?: CoreDiagnostics; preview?: CoreConfigPreview; fallbackVersion?: string; health: CoreHealthSummary; text: (value: string) => string }) {
-  const installed = coreInstalledWithDiagnostics(status, diagnostics);
+function CoreOverview({ label, status, diagnostics, preview, fallbackVersion, health, userSync, text, children }: { label: string; children: ReactNode; status?: CoreStatus; diagnostics?: CoreDiagnostics; preview?: CoreConfigPreview; fallbackVersion?: string; health: CoreHealthSummary; userSync: CoreUserSyncState; text: (value: string) => string }) {
   const ports = coreListeningDiagnostics(status, diagnostics);
   const listeningCount = ports.filter((port) => port.listening).length;
-  const missingCount = ports.filter((port) => !port.listening).length;
   const managed = status?.managed ?? diagnostics?.managed;
   const serviceStatus = status?.status && status.status !== 'unknown' ? status.status : diagnostics?.service_status;
+  const version = versionLabel(status?.version || fallbackVersion).replace(/^(xray|sing-box)\s+/i, '');
   const configPath = status?.config_path || diagnostics?.config_path || preview?.config_path || '-';
-  const userSync = coreUserSyncState(status, diagnostics, preview);
   const applyJob = status?.apply_job;
-  const stats = [
-    { label: '安装', value: installed ? '已安装' : '未安装', tone: installed ? 'ok' : 'error' },
-    { label: '托管', value: managed ? '已托管' : '未托管', tone: managed ? 'ok' : 'warning' },
-    { label: '运行', value: serviceLabel(serviceStatus), tone: serviceStatus === 'running' ? 'ok' : 'error' },
-    { label: '配置', value: userSync.label, tone: userSync.tone },
-  ] satisfies Array<{ label: string; value: string; tone: StatusTone }>;
+  const metrics = [
+    { label: '服务状态', value: serviceLabel(serviceStatus) },
+    { label: '托管', value: managed === undefined ? '未知' : managed ? '已托管' : '未托管' },
+    { label: '配置', value: userSync.label },
+    { label: '活跃连接', value: status?.active_connections ?? '—' },
+    { label: '监听端口', value: ports.length ? listeningCount + ' / ' + ports.length : '—' },
+    { label: '内存', value: status?.memory_rss_bytes == null ? '—' : formatBytes(status.memory_rss_bytes) },
+  ];
   return (
-    <Card className={`core-overview core-overview-${health.tone} p-5`}>
-      <div className="core-overview-main">
-        <div className="core-overview-status">
-          {health.tone === 'ok' ? <CheckCircle2 className="h-5 w-5" /> : <AlertTriangle className="h-5 w-5" />}
+    <Card className="core-overview" data-tone={health.tone}>
+      <header className="core-overview-header">
+        <div className="core-overview-identity">
+          <span className="core-overview-mark" aria-hidden="true">{label[0]}</span>
           <div className="min-w-0">
-            <h2>{text(health.headline)}</h2>
-            <p>{text(health.detail)}</p>
+            <h2>{label}</h2>
+            <div className="core-overview-version" title={text(version)}>{text(version)}</div>
           </div>
         </div>
-        <div className="core-overview-meta">
-          <div>
-            <span>{text('版本')}</span>
-            <strong title={versionLabel(status?.version || fallbackVersion)}>{versionLabel(status?.version || fallbackVersion)}</strong>
-          </div>
-          <div>
-            <span>{text('连接')}</span>
-            <strong>{status?.active_connections || 0}</strong>
-          </div>
-          <div>
-            <span>{text('监听')}</span>
-            <strong>{ports.length ? `${listeningCount}/${ports.length}` : '-'}</strong>
-          </div>
-          <div>
-            <span>{text('内存')}</span>
-            <strong>{formatBytes(status?.memory_rss_bytes)}</strong>
-          </div>
+        <span className="core-overview-health">{text(health.label)}</span>
+      </header>
+      <dl className="core-overview-metrics">
+        {metrics.map((metric) => <div key={metric.label}>
+          <dt>{text(metric.label)}</dt>
+          <dd>{typeof metric.value === 'number' ? metric.value : text(metric.value)}</dd>
+        </div>)}
+      </dl>
+      {health.tone !== 'ok' ? (
+        <div className="core-overview-issue">
+          <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+          <div><strong>{text(health.headline)}</strong><p>{text(health.detail)} {text(health.nextAction)}</p></div>
         </div>
-      </div>
-      <div className="core-overview-strip">
-        {stats.map((item) => <StatusPill key={item.label} tone={item.tone} label={`${text(item.label)}：${text(item.value)}`} />)}
-        {missingCount ? <StatusPill tone="warning" label={text(`未监听 ${missingCount} 个端口`)} /> : null}
-        {applyJob && coreApplyJobInProgress(applyJob.status) ? <StatusPill tone="warning" label={text(`应用进行中：${applyJobStatusLabel(applyJob.status)}`)} /> : null}
-      </div>
+      ) : null}
       {children}
-      <details className="core-details mt-3">
-        <summary><span>{text('运行细节')}</span><ChevronDown className="h-4 w-4" /></summary>
-        <div className="core-details-body">
-          <div className="core-overview-path">
-            <span>{text('配置路径')}</span>
-            <code>{configPath}</code>
+      <footer className="core-overview-footer">
+        <details className="core-details core-overview-runtime">
+          <summary><span>{text('运行细节')}</span><ChevronDown className="h-4 w-4" aria-hidden="true" /></summary>
+          <div className="core-details-body">
+            <div className="core-overview-path">
+              <span>{text('配置路径')}</span>
+              <code>{configPath}</code>
+            </div>
+            <div className="mt-4 rounded-lg border border-panel-line bg-panel-soft p-3 text-sm">
+              <div className="font-medium text-panel-text">{text(userSync.action)}</div>
+              <div className="mt-1 text-panel-muted">{text(userSync.detail)}</div>
+            </div>
+            <div className="core-details-body grid gap-2 text-sm text-panel-muted">
+              {status?.pending_reason ? <div>{text(`待应用原因：${status.pending_reason}`)}</div> : null}
+              {status?.pending_updated_at ? <div>{text(`待应用时间：${status.pending_updated_at}`)}</div> : null}
+              {status?.pending_apply_error ? <div>{text(`待应用错误：${status.pending_apply_error}`)}{status.pending_apply_detail ? ` · ${text(status.pending_apply_detail)}` : ''}</div> : null}
+              {status?.generated_hash ? <div>generated_hash: <code>{status.generated_hash}</code></div> : null}
+              {status?.applied_config_hash ? <div>applied_hash: <code>{status.applied_config_hash}</code></div> : null}
+              {preview?.disk?.hash ? <div>disk_hash: <code>{preview.disk.hash}</code></div> : null}
+              {applyJob ? <div>{text(`应用任务：${applyJobStatusLabel(applyJob.status)}`)}{applyJob.retry_count ? ` · retry ${applyJob.retry_count}/${applyJob.max_retries || 0}` : ''}{applyJob.message ? ` · ${text(applyJob.message)}` : ''}{applyJob.error ? ` · ${text(applyJob.error)}` : ''}{applyJob.detail ? ` · ${text(applyJob.detail)}` : ''}</div> : null}
+            </div>
           </div>
-          <div className="mt-4 rounded-lg border border-panel-line bg-panel-soft p-3 text-sm">
-            <div className="font-medium text-panel-text">{text(userSync.action)}</div>
-            <div className="mt-1 text-panel-muted">{text(userSync.detail)}</div>
-          </div>
-          <div className="core-details-body grid gap-2 text-sm text-panel-muted">
-            {status?.pending_reason ? <div>{text(`待应用原因：${status.pending_reason}`)}</div> : null}
-            {status?.pending_updated_at ? <div>{text(`待应用时间：${status.pending_updated_at}`)}</div> : null}
-            {status?.pending_apply_error ? <div>{text(`待应用错误：${status.pending_apply_error}`)}{status.pending_apply_detail ? ` · ${text(status.pending_apply_detail)}` : ''}</div> : null}
-            {status?.generated_hash ? <div>generated_hash: <code>{status.generated_hash}</code></div> : null}
-            {status?.applied_config_hash ? <div>applied_hash: <code>{status.applied_config_hash}</code></div> : null}
-            {preview?.disk?.hash ? <div>disk_hash: <code>{preview.disk.hash}</code></div> : null}
-            {applyJob ? <div>{text(`应用任务：${applyJobStatusLabel(applyJob.status)}`)}{applyJob.retry_count ? ` · retry ${applyJob.retry_count}/${applyJob.max_retries || 0}` : ''}{applyJob.message ? ` · ${text(applyJob.message)}` : ''}{applyJob.error ? ` · ${text(applyJob.error)}` : ''}{applyJob.detail ? ` · ${text(applyJob.detail)}` : ''}</div> : null}
-          </div>
-        </div>
-      </details>
+        </details>
+        <Link className="operations-text-link" to="/operations/activity?filter=config">{text('查看配置变更')}</Link>
+      </footer>
     </Card>
   );
 }
@@ -553,7 +552,7 @@ export function coreUserSyncState(status?: CoreStatus, diagnostics?: CoreDiagnos
     return { key: 'syncing', label: '正在同步', headline: '正在同步核心配置', detail: `${applyJobStatusLabel(job.status)}${retry}。完成后会自动更新状态。`, action: '系统正在处理，无需手动操作。', tone: 'warning' };
   }
   if (job?.status === 'failed') {
-    return { key: 'failed', label: '同步失败', headline: '自动同步失败', detail: job.detail || job.error || '自动同步未完成。', action: '可点击“重试同步”，或查看高级详情定位问题。', tone: 'error' };
+    return { key: 'failed', label: '同步失败', headline: '自动同步失败', detail: job.detail || job.error || '自动同步未完成。', action: '可点击“重试同步”，或点击“查看诊断”定位问题。', tone: 'error' };
   }
   if (loading) return { key: 'unknown', label: '未知', headline: '正在检查配置状态', detail: '正在读取核心配置同步状态。', action: '稍后刷新状态。', tone: 'neutral' };
   if (error) return { key: 'unknown', label: '未知', headline: '状态无法判断', detail: error instanceof Error ? error.message : String(error), action: '刷新状态；如果持续失败，请查看日志。', tone: 'warning' };

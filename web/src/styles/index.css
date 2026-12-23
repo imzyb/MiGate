@@ -3146,113 +3146,12 @@ textarea:focus {
   min-width: 0;
 }
 
-.core-overview {
-  min-width: 0;
-  border-left-width: 4px;
-}
-
-.core-overview-ok {
-  border-left-color: #059669;
-}
-
-.core-overview-warning {
-  border-left-color: #d97706;
-}
-
-.core-overview-error {
-  border-left-color: #dc2626;
-}
-
-.core-overview-main {
-  display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(320px, 0.9fr);
-  gap: 18px;
-  align-items: start;
-}
-
-.core-overview-status {
-  display: flex;
-  min-width: 0;
-  gap: 12px;
-}
-
-.core-overview-ok .core-overview-status svg {
-  color: #059669;
-}
-
-.core-overview-warning .core-overview-status svg {
-  color: #d97706;
-}
-
-.core-overview-error .core-overview-status svg {
-  color: #dc2626;
-}
-
-.core-overview-label {
-  margin-bottom: 4px;
-  color: rgb(var(--muted));
-  font-size: 12px;
-  font-weight: 700;
-  text-transform: uppercase;
-}
-
-.core-overview h2 {
-  margin: 0;
-  font-size: 22px;
-  line-height: 1.25;
-  font-weight: 750;
-}
-
-.core-overview p {
-  margin: 6px 0 0;
-  max-width: 760px;
-  color: rgb(var(--muted));
-  font-size: 14px;
-  line-height: 1.55;
-}
-
-.core-overview-meta {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1px;
-  overflow: hidden;
-  border: 1px solid rgb(var(--line));
-  border-radius: 8px;
-  background: rgb(var(--line));
-}
-
-.core-overview-meta div {
-  min-width: 0;
-  background: rgb(var(--surface));
-  padding: 11px 12px;
-}
-
-.core-overview-meta span,
 .core-overview-path span,
 .core-config-summary span {
   display: block;
   color: rgb(var(--muted));
   font-size: 12px;
   line-height: 1.35;
-}
-
-.core-overview-meta strong {
-  display: block;
-  min-width: 0;
-  margin-top: 4px;
-  overflow: hidden;
-  color: rgb(var(--text));
-  font-size: 14px;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.core-overview-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 16px;
 }
 
 .core-overview-path,
@@ -4815,24 +4714,8 @@ textarea:focus {
     line-height: 1.5;
   }
 
-  .core-overview,
   .core-card {
     padding: 14px;
-  }
-
-  .core-overview-main {
-    display: grid;
-    width: 100%;
-    grid-template-columns: 1fr;
-    gap: 14px;
-  }
-
-  .core-overview h2 {
-    font-size: 20px;
-  }
-
-  .core-overview-meta {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .core-overview-path,
