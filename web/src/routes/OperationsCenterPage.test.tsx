@@ -5,6 +5,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
 import { api } from '../api/endpoints';
+import { ApiError } from '../api/client';
 
 const sampleBackup = { id: 7, name: 'snapshot.tar.gz', size: 2048, sha256: 'test', status: 'ready', created_at: '2026-12-22T11:00:00Z' };
 const diagnostics = {
@@ -114,7 +115,10 @@ describe('Operations Center', () => {
 
   it('opens the new backup task in the activity stream after creation', async () => {
     const create = vi.spyOn(api, 'createBackup').mockImplementation(async () => {
-      vi.mocked(api.operations).mockResolvedValue([{ id: 8, type: 'backup.create', status: 'running', stage: 'snapshot', progress: 60, created_at: '2026-12-22T10:00:00Z', updated_at: '2026-12-22T10:00:00Z' }]);
+      vi.mocked(api.activity).mockResolvedValue({
+        items: [{ kind: 'task', id: 8, created_at: '2026-12-22T10:00:00Z', status: 'running', item: { id: 8, type: 'backup.create', status: 'running', stage: 'snapshot', progress: 60, created_at: '2026-12-22T10:00:00Z', updated_at: '2026-12-22T10:00:00Z' } }],
+        page: 1, page_size: 25, total: 1, total_pages: 1,
+      });
       return { operation_id: 8 };
     });
     await render('/operations/backups');
@@ -126,15 +130,26 @@ describe('Operations Center', () => {
     expect(create).toHaveBeenCalledTimes(1);
   });
 
-  it('combines activity sources chronologically and filters failures across sources', async () => {
-    vi.mocked(api.operations).mockResolvedValue([{ id: 7, type: 'backup.create', status: 'running', progress: 60, created_at: '2026-12-22T10:00:00Z', updated_at: '2026-12-22T10:00:00Z' }]);
-    vi.mocked(api.configRevisions).mockResolvedValue([{ id: 3, reason: 'manual', source: 'manual', status: 'rolled_back', config_version: 1, created_at: '2026-12-22T09:00:00Z' }]);
-    vi.mocked(api.auditEvents).mockResolvedValue([{ id: 1, actor: 'admin', action: 'auth.login', outcome: 'failed', created_at: '2026-12-22T11:00:00Z' }]);
+  it('renders the unified activity stream and requests filters from the server', async () => {
+    vi.mocked(api.activity).mockImplementation(async (filter) => ({
+      items: filter === 'failed'
+        ? [
+            { kind: 'audit' as const, id: 1, created_at: '2026-12-22T11:00:00Z', status: 'failed', item: { id: 1, actor: 'admin', action: 'auth.login', outcome: 'failed', created_at: '2026-12-22T11:00:00Z' } },
+            { kind: 'config' as const, id: 3, created_at: '2026-12-22T09:00:00Z', status: 'rolled_back', item: { id: 3, reason: 'manual', source: 'manual', status: 'rolled_back', config_version: 1, created_at: '2026-12-22T09:00:00Z' } },
+          ]
+        : [
+            { kind: 'audit' as const, id: 1, created_at: '2026-12-22T11:00:00Z', status: 'failed', item: { id: 1, actor: 'admin', action: 'auth.login', outcome: 'failed', created_at: '2026-12-22T11:00:00Z' } },
+            { kind: 'task' as const, id: 7, created_at: '2026-12-22T10:00:00Z', status: 'running', item: { id: 7, type: 'backup.create', status: 'running', progress: 60, created_at: '2026-12-22T10:00:00Z', updated_at: '2026-12-22T10:00:00Z' } },
+            { kind: 'config' as const, id: 3, created_at: '2026-12-22T09:00:00Z', status: 'rolled_back', item: { id: 3, reason: 'manual', source: 'manual', status: 'rolled_back', config_version: 1, created_at: '2026-12-22T09:00:00Z' } },
+          ],
+      page: 1, page_size: 25, total: filter === 'failed' ? 2 : 3, total_pages: 1,
+    }));
     await render('/operations/activity');
     const titles = () => [...container!.querySelectorAll('.operations-entry-trigger strong')].map((node) => node.textContent);
     await waitFor(() => expect(titles()).toEqual(['登录面板', '创建备份', '配置变更']));
     await click('失败', '.operations-filters button');
     await waitFor(() => expect(titles()).toEqual(['登录面板', '配置变更']));
+    expect(api.activity).toHaveBeenLastCalledWith('failed', 1, 25);
   });
 
   it('requests the selected activity page and resets the page when filtering', async () => {
@@ -144,5 +159,28 @@ describe('Operations Center', () => {
     await click('失败', '.operations-filters button');
     await waitForRoute('/operations/activity?page_size=25&filter=failed');
     await waitFor(() => expect(activity).toHaveBeenCalledWith('failed', 1, 25));
+  });
+
+  it('opens activity details outside the current page', async () => {
+    vi.mocked(api.activity).mockResolvedValue({ items: [], page: 1, page_size: 25, total: 0, total_pages: 0 });
+    const operation = vi.spyOn(api, 'operation').mockResolvedValue({ id: 42, type: 'backup.create', status: 'running', progress: 60, created_at: sampleBackup.created_at, updated_at: sampleBackup.created_at });
+    await render('/operations/activity?entry=task-42');
+    await waitFor(() => expect(container?.querySelector('.operations-linked-activity progress')?.getAttribute('value')).toBe('60'));
+    expect(operation).toHaveBeenCalledWith(42);
+    await click('关闭详情');
+    expect(container?.querySelector('.operations-linked-activity')).toBeNull();
+  });
+
+  it('distinguishes missing details from list errors and retries the list independently', async () => {
+    vi.mocked(api.activity).mockRejectedValue(new Error('service unavailable'));
+    vi.spyOn(api, 'auditEvent').mockRejectedValue(new ApiError(404, 'audit_event_not_found', null));
+    await render('/operations/activity?entry=audit-42');
+    await waitFor(() => expect(container?.textContent).toContain('该活动可能已移出保留范围。'));
+    expect(container?.querySelector('[role="alert"]')?.textContent).toContain('活动记录加载失败。');
+    expect(api.auditEvents).not.toHaveBeenCalled();
+    vi.mocked(api.activity).mockResolvedValue({ items: [], page: 1, page_size: 25, total: 0, total_pages: 0 });
+    await click('重试');
+    await waitFor(() => expect(container?.textContent).toContain('暂无活动记录'));
+    expect(container?.querySelector('[role="alert"]')).toBeNull();
   });
 });

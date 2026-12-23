@@ -1,21 +1,22 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, ChevronDown, ChevronRight, Download, History, ListChecks } from 'lucide-react';
+import { Activity, ChevronDown, Download, History, RefreshCw, ShieldCheck, Wrench } from 'lucide-react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useState } from 'react';
-import type { AuditEvent, ConfigRevision, MaintenanceOperation } from '../../api/types';
+import type { ActivityEntry, ConfigRevision, MaintenanceOperation } from '../../api/types';
 import { api } from '../../api/endpoints';
-import { getAPIErrorMessage } from '../../api/client';
+import { ApiError, getAPIErrorMessage } from '../../api/client';
 import { SpinnerButton, useConfirm, useToast } from '../../components/ui';
 import { useI18n } from '../../lib/i18n';
-import { refreshCoreHealthDependencies, refreshMaintenanceDependencies, refreshQueries, refreshQuery } from '../../lib/queryInvalidation';
+import { refreshCoreHealthDependencies, refreshMaintenanceDependencies, refreshQuery } from '../../lib/queryInvalidation';
 import { Notice, OperationsTime, StatusPill } from './shared';
 
 const filters = [
-  ['all', '全部'], ['running', '进行中'], ['failed', '失败'], ['config', '配置变更'], ['audit', '操作审计'],
+  ['all', '全部'], ['running', '进行中'], ['failed', '失败'], ['task', '运行任务'], ['config', '配置变更'], ['audit', '操作审计'],
 ] as const;
 const actionLabels: Record<string, string> = {
   'backup.create': '创建备份', 'backup.restore': '恢复系统备份', 'backup.delete': '删除备份',
   'backup.protection': '创建保护性备份', 'subscription.refresh': '刷新订阅',
+  'core.apply': '应用核心配置', 'certificate.renew': '续期证书', 'system.update': '更新 MiGate',
   'post /api/backups': '创建备份请求',
   'post /api/xray/apply': 'Xray 配置应用请求',
   'post /api/singbox/apply': 'Sing-box 配置应用请求',
@@ -23,13 +24,9 @@ const actionLabels: Record<string, string> = {
   'post /api/singbox/restart': '重启 Sing-box 请求',
   'auth.login': '登录面板',
   'auth.password.change': '修改面板密码',
+  'totp.setup': '设置两步验证',
 };
-type Entry =
-  | { kind: 'task'; item: MaintenanceOperation }
-  | { kind: 'config'; item: ConfigRevision }
-  | { kind: 'audit'; item: AuditEvent };
-
-function entryStatus(entry: Entry) {
+function entryStatus(entry: ActivityEntry) {
   return entry.kind === 'audit' ? entry.item.outcome : entry.item.status;
 }
 
@@ -38,6 +35,7 @@ function statusDisplay(status: string) {
     case 'queued': return { tone: 'warning', label: '排队中' } as const;
     case 'running': case 'applying': case 'retrying': case 'pending': case 'created':
       return { tone: 'warning', label: '进行中' } as const;
+    case 'rolling_back': return { tone: 'warning', label: '正在回滚' } as const;
     case 'accepted': return { tone: 'neutral', label: '已受理' } as const;
     case 'superseded': return { tone: 'ok', label: '历史版本' } as const;
     case 'succeeded': case 'applied': case 'success': case 'ok': return { tone: 'ok', label: '成功' } as const;
@@ -50,163 +48,184 @@ function statusDisplay(status: string) {
   }
 }
 
-export function useOperationsActivity(filter = 'all', page = 1, pageSize = 25) {
-  const activity = useQuery({ queryKey: ['activity', filter, page, pageSize], queryFn: () => api.activity(filter, page, pageSize), refetchInterval: 5000 });
-  const hasServerItems = Boolean(activity.data && Array.isArray(activity.data.items));
-  const operations = useQuery({ queryKey: ['operations'], queryFn: api.operations, refetchInterval: 5000, enabled: activity.isError });
-  const revisions = useQuery({ queryKey: ['config-revisions', 'operations'], queryFn: () => api.configRevisions(), refetchInterval: 5000, enabled: activity.isError });
-  const audit = useQuery({ queryKey: ['audit-events'], queryFn: api.auditEvents, refetchInterval: 20_000, enabled: activity.isError });
-  const useLegacySources = activity.isError || (!hasServerItems && [operations, revisions, audit].some((query) => query.data !== undefined));
-  const legacyEntries: Entry[] = [
-    ...(operations.data ?? []).map((item) => ({ kind: 'task' as const, item })),
-    ...(revisions.data ?? []).map((item) => ({ kind: 'config' as const, item })),
-    ...(audit.data ?? []).map((item) => ({ kind: 'audit' as const, item })),
-  ];
-  legacyEntries.sort((a, b) => (Date.parse(b.item.created_at) || 0) - (Date.parse(a.item.created_at) || 0) || b.item.id - a.item.id);
-  const serverItems = activity.data && Array.isArray(activity.data.items) ? activity.data.items.map((item) => ({ kind: item.kind, item: item.item } as Entry)) : undefined;
-  const filteredEntries = legacyEntries.filter((entry) => filter === 'all' || filter === '' || (filter === 'config' && entry.kind === 'config') || (filter === 'audit' && entry.kind === 'audit') || (filter === 'running' && entry.kind !== 'audit' && statusDisplay(entryStatus(entry)).tone === 'warning') || (filter === 'failed' && statusDisplay(entryStatus(entry)).tone === 'error'));
-  const entries = serverItems ?? (useLegacySources ? filteredEntries.slice((page - 1) * pageSize, page * pageSize) : []);
-  const total = activity.data?.total ?? (useLegacySources ? filteredEntries.length : 0);
-  const totalPages = activity.data?.total_pages ?? Math.max(1, Math.ceil(total / pageSize));
-  const queries = useLegacySources ? [activity, operations, revisions, audit] : [activity];
-  return { entries, queries, page: activity.data?.page ?? page, pageSize, total, totalPages };
-}
+const entryIcons = { task: Activity, config: History, audit: ShieldCheck };
+const sourceLabels = { task: '运行任务', config: '配置变更', audit: '操作审计' };
+const pageSizes = [10, 25, 50, 100];
 
 export function ActivityPage() {
-  const [params, setParams] = useSearchParams();
-  const filter = params.get('filter') || 'all';
-  const page = Math.max(1, Number(params.get('page') || 1));
-  const pageSizeValue = Number(params.get('page_size') || 25);
-  const pageSize = [10, 25, 50, 100].includes(pageSizeValue) ? pageSizeValue : 25;
-  const activity = useOperationsActivity(filter, page, pageSize);
-  const changePage = (nextPage: number) => {
-    const next = new URLSearchParams(params);
-    if (nextPage <= 1) next.delete('page'); else next.set('page', String(nextPage));
-    setParams(next);
-  };
-  const changePageSize = (nextSize: number) => {
-    const next = new URLSearchParams(params);
-    next.delete('page');
-    next.set('page_size', String(nextSize));
-    setParams(next);
-  };
-  return <ActivityList activity={activity} filter={filter} page={activity.page} pageSize={pageSize} onPageChange={changePage} onPageSizeChange={changePageSize} />;
-}
-
-export function ActivityList({ compact = false, activity, filter = 'all', page = 1, pageSize = 25, onPageChange, onPageSizeChange }: { compact?: boolean; activity: ReturnType<typeof useOperationsActivity>; filter?: string; page?: number; pageSize?: number; onPageChange?: (page: number) => void; onPageSizeChange?: (pageSize: number) => void }) {
-  const { text } = useI18n();
+  const { t, text } = useI18n();
   const { showToast } = useToast();
   const [params, setParams] = useSearchParams();
-  const activeFilter = compact ? 'all' : filter;
-  const selection = compact ? '' : params.get('entry');
-  const entries = activity.entries.filter((entry) => {
-    if (activeFilter === 'running') return entry.kind !== 'audit' && statusDisplay(entryStatus(entry)).tone === 'warning';
-    if (activeFilter === 'failed') return statusDisplay(entryStatus(entry)).tone === 'error';
-    if (activeFilter === 'config' || activeFilter === 'audit') return entry.kind === activeFilter;
-    return true;
+  const filter = filters.find(([key]) => key === params.get('filter'))?.[0] ?? 'all';
+  const rawPage = Number(params.get('page'));
+  const page = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+  const rawPageSize = Number(params.get('page_size'));
+  const pageSize = pageSizes.includes(rawPageSize) ? rawPageSize : 25;
+  const selection = params.get('entry');
+  const selected = /^(task|config|audit)-([1-9][0-9]*)$/.exec(selection ?? '');
+  const activity = useQuery({
+    queryKey: ['activity', filter, page, pageSize],
+    queryFn: () => api.activity(filter, page, pageSize),
+    refetchInterval: page === 1 || filter === 'running' ? 5000 : false,
   });
-  const hasError = activity.queries.some((query) => query.isError);
-  const loading = activity.queries.some((query) => query.isPending);
-  const exportAudit = useMutation({ mutationFn: () => api.exportAuditEvents(), onError: () => showToast(text('审计记录导出失败'), 'error') });
+  const entries = activity.data?.items ?? [];
+  const exportAudit = useMutation({ mutationFn: api.exportAuditEvents, onError: () => showToast(text('审计记录导出失败'), 'error') });
+  const currentPage = activity.data?.page ?? page;
+  const openLinkedEntry = !activity.isPending && selected && Number.isSafeInteger(Number(selected[2])) && !entries.some(({ kind, item }) => kind + '-' + item.id === selection);
 
-  function selectEntry(key: string) {
+  function changeParams(updates: Record<string, string | null>, replace = false) {
     const next = new URLSearchParams(params);
-    if (selection === key) next.delete('entry');
-    else next.set('entry', key);
-    setParams(next, { replace: true });
+    for (const [key, value] of Object.entries(updates)) {
+      if (value === null) next.delete(key); else next.set(key, value);
+    }
+    setParams(next, { replace });
+  }
+
+  function changePage(nextPage: number) {
+    changeParams({ page: nextPage <= 1 ? null : String(nextPage), entry: null });
   }
 
   return (
     <section className="operations-stack operations-tight">
       <header className="operations-section-heading">
-        <div>
-          <h2 className="operations-section-title">{text(compact ? '最近活动' : '活动记录')}</h2>
-          {!compact ? <p>{text('保留上限：审计记录 5,000 条，已结束任务 1,000 条，配置版本 100 条。')}</p> : null}
-        </div>
-        {compact ? <Link className="operations-text-link" to="/operations/activity">{text('查看全部')} <ChevronRight aria-hidden="true" /></Link> : (
+        <h2 className="operations-section-title">{text('活动记录')}</h2>
+        <div className="operations-inline-actions">
+          <SpinnerButton className="btn secondary" loading={activity.isFetching} onClick={() => refreshQuery(activity)}>
+            <RefreshCw className="h-4 w-4" aria-hidden="true" /> {t('refresh')}
+          </SpinnerButton>
           <SpinnerButton className="btn secondary" loading={exportAudit.isPending} onClick={() => exportAudit.mutate()}>
             <Download className="h-4 w-4" aria-hidden="true" /> {text('导出审计 CSV')}
           </SpinnerButton>
-        )}
-      </header>
-      {!compact ? (
-        <div className="operations-filters" role="group" aria-label={text('活动筛选')}>
-          {filters.map(([key, label]) => (
-            <button key={key} aria-pressed={activeFilter === key} onClick={() => {
-              const next = new URLSearchParams(params);
-              next.delete('page');
-              next.delete('entry');
-              if (key === 'all') next.delete('filter'); else next.set('filter', key);
-              setParams(next);
-            }}>{text(label)}</button>
-          ))}
         </div>
-      ) : null}
+      </header>
+      <div className="operations-filters" role="group" aria-label={text('活动筛选')}>
+        {filters.map(([key, label]) => (
+          <button key={key} aria-pressed={filter === key} onClick={() => changeParams({ filter: key === 'all' ? null : key, page: null, entry: null })}>{text(label)}</button>
+        ))}
+      </div>
+      {openLinkedEntry ? <aside className="operations-surface operations-linked-activity">
+        <header><strong>{text('所选活动')}</strong><button className="btn secondary" onClick={() => changeParams({ entry: null }, true)}>{text('关闭详情')}</button></header>
+        <ActivityDetail key={selection} kind={selected[1] as ActivityEntry['kind']} id={Number(selected[2])} />
+      </aside> : null}
       <div className="operations-surface">
-        {hasError ? <Notice error="部分活动记录加载失败" retry={() => refreshQueries(activity.queries)} /> : null}
-        {entries.length ? (compact ? entries.slice(0, 4) : entries).map((entry) => {
+        {activity.isError ? <Notice error={activity.data ? '刷新失败，正在显示上次加载的记录。' : '活动记录加载失败。'} retry={() => refreshQuery(activity)} /> : null}
+        {entries.length ? entries.map((entry) => {
           const key = entry.kind + '-' + entry.item.id;
           const opened = selection === key;
-          return (
-            <div className="operations-entry" key={key}>
-              {compact ? (
-                <Link className="operations-row operations-entry-trigger" to={'/operations/activity?entry=' + key}>
-                  <ActivitySummary entry={entry} /><ChevronRight className="operations-chevron" aria-hidden="true" />
-                </Link>
-              ) : (
-                <button className="operations-row operations-entry-trigger" aria-expanded={opened} onClick={() => selectEntry(key)}>
-                  <ActivitySummary entry={entry} /><ChevronDown className="operations-chevron" aria-hidden="true" />
-                </button>
-              )}
-              {opened ? <ActivityDetail entry={entry} /> : null}
-            </div>
-          );
-        }) : !hasError ? <Notice loading={loading} empty="没有符合条件的活动" /> : null}
+          return <div className="operations-entry" key={key}>
+            <button className="operations-row operations-activity-row operations-entry-trigger" aria-expanded={opened} onClick={() => changeParams({ entry: opened ? null : key }, true)}>
+              <ActivitySummary entry={entry} /><ChevronDown className="operations-chevron" aria-hidden="true" />
+            </button>
+            {opened ? <ActivityDetail kind={entry.kind} id={entry.item.id} entry={entry} /> : null}
+          </div>;
+        }) : !activity.isError ? <Notice loading={activity.isPending} empty={filter === 'all' ? '暂无活动记录' : '没有符合条件的活动'} /> : null}
       </div>
-      {!compact && onPageChange && onPageSizeChange ? <div className="operations-pagination">
-        <label>{text('每页')} <select value={pageSize} onChange={(event) => onPageSizeChange(Number(event.target.value))}><option value="10">10</option><option value="25">25</option><option value="50">50</option><option value="100">100</option></select></label>
-        <span>{text('共')} {activity.total} {text('条')}</span>
-        <button className="btn secondary" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>{text('上一页')}</button>
-        <span>{page} / {Math.max(1, activity.totalPages)}</span>
-        <button className="btn secondary" disabled={page >= activity.totalPages} onClick={() => onPageChange(page + 1)}>{text('下一页')}</button>
+      {activity.data && activity.data.total > 0 ? <div className="operations-pagination">
+        <label>
+          <span>{text('每页')}</span>
+          <select value={pageSize} onChange={(event) => changeParams({ page: null, page_size: event.target.value, entry: null })}>
+            {pageSizes.map((size) => <option key={size}>{size}</option>)}
+          </select>
+        </label>
+        <span>{text('共')} {activity.data.total} {text('条')}</span>
+        <button className="btn secondary" disabled={currentPage <= 1} onClick={() => changePage(currentPage - 1)}>{text('上一页')}</button>
+        <span>{currentPage} / {activity.data.total_pages}</span>
+        <button className="btn secondary" disabled={currentPage >= activity.data.total_pages} onClick={() => changePage(currentPage + 1)}>{text('下一页')}</button>
       </div> : null}
+      <ActivityScope />
     </section>
   );
 }
 
-function ActivitySummary({ entry }: { entry: Entry }) {
+function ActivitySummary({ entry }: { entry: ActivityEntry }) {
   const { text } = useI18n();
   const status = statusDisplay(entryStatus(entry));
-  const Icon = entry.kind === 'config' ? History : entry.kind === 'audit' ? ListChecks : Activity;
+  const Icon = entryIcons[entry.kind];
   const action = entry.kind === 'task' ? entry.item.type : entry.kind === 'audit' ? entry.item.action : '';
   const title = entry.kind === 'config'
     ? entry.item.source === 'rollback' ? '恢复配置版本' : '配置变更'
-    : actionLabels[action] ?? action;
-  const label = entry.kind === 'audit' && status.tone === 'ok' ? '请求成功' : status.label;
+    : actionLabels[action] ?? humanizeAction(action);
+  const label = entry.kind === 'audit' && status.tone === 'ok' && action.startsWith('post ') ? '请求成功' : status.label;
   const context = entry.kind === 'config' ? entry.item.cores?.map(({ core }) => core === 'xray' ? 'Xray' : core === 'sing-box' ? 'Sing-box' : core).join(' / ') : entry.item.target;
   return (
     <>
       <span className="operations-entry-icon"><Icon aria-hidden="true" /></span>
       <span className="operations-row-copy">
         <strong>{text(title)}</strong>
-        <small>{context ? <>{context} · </> : null}<OperationsTime value={entry.item.created_at} /></small>
+        <small>{text(sourceLabels[entry.kind])}{context && context !== title ? <> · {context}</> : null}</small>
       </span>
+      <span className="operations-activity-time"><OperationsTime value={entry.item.created_at} /></span>
       <StatusPill tone={status.tone} label={label} />
     </>
   );
 }
 
-function ActivityDetail({ entry }: { entry: Entry }) {
+function ActivityScope() {
   const { text } = useI18n();
+  const items = [
+    { icon: Wrench, title: '运行任务', copy: '备份、恢复、订阅刷新、核心应用、证书续期和系统更新等后台任务。' },
+    { icon: History, title: '配置变更', copy: '核心配置的应用、失败、回滚和可恢复历史版本。' },
+    { icon: ShieldCheck, title: '操作审计', copy: '登录、安全设置，以及需要审计的管理操作结果。' },
+  ];
+  return (
+    <details className="operations-activity-policy">
+      <summary>{text('收录范围与保留规则')}<ChevronDown className="operations-chevron" aria-hidden="true" /></summary>
+      <div className="operations-activity-scope">
+        {items.map(({ icon: Icon, title, copy }) => (
+          <div key={title} className="operations-activity-scope-item">
+            <Icon aria-hidden="true" />
+            <div><strong>{text(title)}</strong><p>{text(copy)}</p></div>
+          </div>
+        ))}
+        <div className="operations-activity-retention">
+          <p>{text('自动保留最近 5,000 条审计、1,000 条已结束任务和 100 条历史配置。进行中的任务、当前配置及必要的回滚版本仍会保留。')}</p>
+          <p>{text('CSV 导出涵盖所有仍在保留范围内的审计记录。')}</p>
+        </div>
+      </div>
+    </details>
+  );
+}
+
+function humanizeAction(action: string) {
+  const value = action.trim();
+  if (!value) return '操作审计';
+  const match = value.match(/^(get|post|put|patch|delete)\s+(.+)$/i);
+  if (match) return match[1].toUpperCase() + ' ' + match[2];
+  return value;
+}
+
+type DetailEntry = Exclude<ActivityEntry, { kind: 'config' }> | { kind: 'config'; item: ConfigRevision };
+
+function ActivityDetail({ kind, id, entry }: { kind: ActivityEntry['kind']; id: number; entry?: ActivityEntry }) {
+  const { text } = useI18n();
+  const needsDetail = !entry || kind === 'config';
+  const detail = useQuery<DetailEntry>({
+    queryKey: ['activity-detail', kind, id],
+    enabled: needsDetail,
+    queryFn: async () => {
+      if (kind === 'task') return { kind, item: await api.operation(id) };
+      if (kind === 'config') return { kind, item: await api.configRevision(id) };
+      return { kind, item: await api.auditEvent(id) };
+    },
+    retry: (count, error) => count < 1 && !(error instanceof ApiError && error.status === 404),
+    refetchInterval: ({ state }) => state.data && state.status === 'success' && statusDisplay(entryStatus(state.data)).tone === 'warning' ? 5000 : false,
+  });
+  const current = entry && entry.kind !== 'config' ? entry : detail.data;
+  const missing = needsDetail && detail.error instanceof ApiError && detail.error.status === 404;
   return (
     <div className="operations-entry-detail">
-      {entry.kind === 'config' ? <RevisionDetail revision={entry.item} /> : entry.kind === 'task' ? <TaskDetail item={entry.item} /> : (
-        <>
-          <p>{entry.item.actor || text('系统')} · {text(entry.item.outcome)}</p>
-          {entry.item.detail || entry.item.error_code ? <p>{entry.item.detail || entry.item.error_code}</p> : null}
-          {entry.item.request_id ? <small>{text('请求编号')} <code>{entry.item.request_id}</code></small> : null}
-        </>
-      )}
+      {missing ? <Notice empty="该活动可能已移出保留范围。" /> : needsDetail && detail.isError ? <Notice error="活动详情加载失败。" retry={() => refreshQuery(detail)} /> : null}
+      {!current && !detail.isError ? <Notice loading /> : null}
+      {!entry && current && !missing ? <div className="operations-row operations-activity-row operations-linked-summary"><ActivitySummary entry={current} /></div> : null}
+      {current && !missing ? (
+        current.kind === 'config' ? <RevisionDetail item={current.item} /> : current.kind === 'task' ? <TaskDetail item={current.item} /> : (
+          <>
+            <p>{current.item.actor === 'anonymous' ? text('匿名') : current.item.actor || text('系统')}</p>
+            {current.item.detail || current.item.error_code ? <p>{current.item.detail || current.item.error_code}</p> : null}
+            {current.item.request_id ? <small>{text('请求编号')} <code>{current.item.request_id}</code></small> : null}
+          </>
+        )
+      ) : null}
     </div>
   );
 }
@@ -259,13 +278,12 @@ function TaskDetail({ item }: { item: MaintenanceOperation }) {
   );
 }
 
-function RevisionDetail({ revision }: { revision: ConfigRevision }) {
+function RevisionDetail({ item }: { item: ConfigRevision }) {
   const { text } = useI18n();
   const confirm = useConfirm();
   const { showToast } = useToast();
   const client = useQueryClient();
   const navigate = useNavigate();
-  const detail = useQuery({ queryKey: ['config-revision', revision.id], queryFn: () => api.configRevision(revision.id) });
   const rollback = useMutation({
     mutationFn: api.rollbackConfigRevision,
     onSuccess: ({ revision_id }) => {
@@ -275,12 +293,10 @@ function RevisionDetail({ revision }: { revision: ConfigRevision }) {
     },
     onError: (error) => showToast(getAPIErrorMessage(error, text('配置回滚失败')), 'error'),
   });
-  const item = detail.data ?? revision;
   return (
     <>
       <p>#{item.id} · {text(item.reason || item.source)}</p>
       {item.error ? <p>{item.error}</p> : null}
-      <Notice loading={detail.isPending} error={detail.isError ? '配置变更详情加载失败' : undefined} retry={() => refreshQuery(detail)} />
       {item.cores?.map((core) => (
         <div className="operations-revision-core" key={core.core}>
           <strong>{core.core}</strong>

@@ -2,14 +2,17 @@ package web
 
 import (
 	"context"
-	"github.com/imzyb/MiGate/internal/db"
-	"github.com/imzyb/MiGate/internal/lockfile"
-	"github.com/imzyb/MiGate/internal/paths"
-	"github.com/imzyb/MiGate/internal/singbox"
+	"database/sql"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/imzyb/MiGate/internal/db"
+	"github.com/imzyb/MiGate/internal/lockfile"
+	"github.com/imzyb/MiGate/internal/paths"
+	"github.com/imzyb/MiGate/internal/singbox"
 )
 
 type revisionStore interface {
@@ -264,8 +267,12 @@ func configRevisionHandler(cfg *routerConfig) http.HandlerFunc {
 			return
 		}
 		item, err := store.GetConfigRevision(r.Context(), id)
-		if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
 			writeJSONError(w, 404, "not_found")
+			return
+		}
+		if err != nil {
+			writeJSONError(w, 500, "get_config_revision_failed")
 			return
 		}
 		writeJSON(w, 200, item)

@@ -51,6 +51,18 @@ describe('api client', () => {
     window.__MIGATE_BASE_PATH__ = undefined;
   });
 
+  it('sends actual activity filter and pagination values under the panel base path', async () => {
+    window.history.replaceState({}, '', '/panel/operations/activity');
+    const fetchMock = vi.fn(async () => Response.json({ items: [], page: 2, page_size: 50, total: 0, total_pages: 0 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await api.activity('failed', 2, 50);
+      expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/panel/api/activity?filter=failed&page=2&page_size=50', expect.anything());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('sends TOTP only on protected writes and consumes the supplied code', async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ status: 'ok' }), { status: 200, headers: { 'content-type': 'application/json' } }));
     vi.stubGlobal('fetch', fetchMock);

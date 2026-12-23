@@ -57,7 +57,8 @@ type MaintenanceOperationParams struct {
 }
 
 const (
-	maxAuditEventRetention           = 5000
+	// MaxAuditEventRetention is also the size of a full audit export.
+	MaxAuditEventRetention           = 5000
 	maxMaintenanceOperationRetention = 1000
 	maxBackupArtifactRetention       = 30
 )
@@ -168,12 +169,12 @@ func (s *Store) CreateAuditEvent(ctx context.Context, p AuditEventParams) (Audit
 	}
 	id, err := r.LastInsertId()
 	if err == nil {
-		_, err = s.db.ExecContext(ctx, "DELETE FROM audit_events WHERE id NOT IN (SELECT id FROM audit_events ORDER BY created_at DESC, id DESC LIMIT ?)", maxAuditEventRetention)
+		_, err = s.db.ExecContext(ctx, "DELETE FROM audit_events WHERE id NOT IN (SELECT id FROM audit_events ORDER BY created_at DESC, id DESC LIMIT ?)", MaxAuditEventRetention)
 	}
 	return AuditEvent{ID: id, Actor: p.Actor, Action: p.Action, Target: p.Target, Outcome: p.Outcome, RequestID: p.RequestID, RelatedOperationID: p.RelatedOperationID, RelatedRevisionID: p.RelatedRevisionID, ErrorCode: p.ErrorCode, ClientIPHash: p.ClientIPHash, Detail: p.Detail, CreatedAt: now}, err
 }
 func (s *Store) ListAuditEvents(ctx context.Context, limit int) ([]AuditEvent, error) {
-	if limit <= 0 || limit > maxAuditEventRetention {
+	if limit <= 0 || limit > MaxAuditEventRetention {
 		limit = 100
 	}
 	rows, err := s.db.QueryContext(ctx, "SELECT id,actor,action,target,outcome,request_id,related_operation_id,related_revision_id,error_code,client_ip_hash,detail,created_at FROM audit_events ORDER BY id DESC LIMIT ?", limit)
@@ -183,13 +184,23 @@ func (s *Store) ListAuditEvents(ctx context.Context, limit int) ([]AuditEvent, e
 	defer rows.Close()
 	items := []AuditEvent{}
 	for rows.Next() {
-		var i AuditEvent
-		if err := rows.Scan(&i.ID, &i.Actor, &i.Action, &i.Target, &i.Outcome, &i.RequestID, &i.RelatedOperationID, &i.RelatedRevisionID, &i.ErrorCode, &i.ClientIPHash, &i.Detail, &i.CreatedAt); err != nil {
+		i, err := scanAuditEvent(rows)
+		if err != nil {
 			return nil, err
 		}
 		items = append(items, i)
 	}
 	return items, rows.Err()
+}
+
+func (s *Store) GetAuditEvent(ctx context.Context, id int64) (AuditEvent, error) {
+	return scanAuditEvent(s.db.QueryRowContext(ctx, "SELECT id,actor,action,target,outcome,request_id,related_operation_id,related_revision_id,error_code,client_ip_hash,detail,created_at FROM audit_events WHERE id=?", id))
+}
+
+func scanAuditEvent(row interface{ Scan(...any) error }) (AuditEvent, error) {
+	var i AuditEvent
+	err := row.Scan(&i.ID, &i.Actor, &i.Action, &i.Target, &i.Outcome, &i.RequestID, &i.RelatedOperationID, &i.RelatedRevisionID, &i.ErrorCode, &i.ClientIPHash, &i.Detail, &i.CreatedAt)
+	return i, err
 }
 func (s *Store) CreateMaintenanceOperation(ctx context.Context, p MaintenanceOperationParams) (MaintenanceOperation, error) {
 	now := time.Now().UTC().Format(time.RFC3339)

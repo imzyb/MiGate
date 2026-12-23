@@ -22,8 +22,13 @@ export interface MaintenanceOperation {
   updated_at: string;
 }
 
-export interface ActivityPage<T = { kind: 'task'; id: number; created_at: string; status: string; item: MaintenanceOperation } | { kind: 'config'; id: number; created_at: string; status: string; item: ConfigRevision } | { kind: 'audit'; id: number; created_at: string; status: string; item: AuditEvent }> {
-  items: T[];
+export type ActivityEntry =
+  | { kind: 'task'; item: MaintenanceOperation }
+  | { kind: 'config'; item: Omit<ConfigRevision, 'cores' | 'attempts'> & { cores?: Array<Pick<ConfigRevisionCore, 'core'>> } }
+  | { kind: 'audit'; item: AuditEvent };
+
+export interface ActivityPage {
+  items: Array<ActivityEntry & { id: number; created_at: string; status: string }>;
   page: number;
   page_size: number;
   total: number;

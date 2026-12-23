@@ -70,7 +70,10 @@ func auditMiddleware(next http.Handler, cfg *routerConfig) http.Handler {
 		}
 		outcome := "succeeded"
 		code := ""
-		if status >= 400 {
+		switch {
+		case status == http.StatusAccepted:
+			outcome = "accepted"
+		case status >= 400:
 			outcome = "failed"
 			code = "http_" + strconv.Itoa(status)
 		}

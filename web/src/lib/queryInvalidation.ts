@@ -57,7 +57,7 @@ export function refreshConfigRevisionHistory(queryClient: QueryClient) {
 
 export function refreshCoreHealthDependencies(queryClient: QueryClient) {
   return Promise.all([
-    invalidateQueryKeys(queryClient, [['health-center'], ['config-revisions'], ['xray', 'status'], ['singbox', 'status']]),
+    invalidateQueryKeys(queryClient, [['health-center'], ['config-revisions'], ['activity'], ['activity-detail', 'config'], ['xray', 'status'], ['singbox', 'status']]),
     refreshCoreRuntimeQueries(queryClient, 'xray'),
     refreshCoreRuntimeQueries(queryClient, 'singbox'),
   ]);
@@ -76,7 +76,7 @@ export function refreshSessionState(queryClient: QueryClient) {
 }
 
 export function refreshMaintenanceDependencies(queryClient: QueryClient) {
-  invalidateQueryKeys(queryClient, [['operations'], ['backups'], ['audit-events']]);
+  return invalidateQueryKeys(queryClient, [['activity'], ['activity-detail', 'task'], ['operations'], ['backups'], ['audit-events']]);
 }
 
 export function invalidateTrafficV2Snapshot(queryClient: QueryClient) {
