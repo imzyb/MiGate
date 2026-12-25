@@ -14,26 +14,32 @@ import {
   type ReactFlowInstance,
   type Edge,
   type Node,
+  type NodeChange,
   type NodeProps,
   useEdgesState,
   useNodesState,
 } from '@xyflow/react';
-import { Activity, AlertTriangle, ArrowRight, Boxes, Check, Copy, GripVertical, History, Library, Power, Redo2, RotateCcw, Search, Shield, Trash2, Undo2, Users, X } from 'lucide-react';
+import { Activity, AlertTriangle, ArrowRight, Boxes, Check, Copy, Edit2, FolderKanban, Gauge, GripVertical, History, Library, Lock, Plus, Power, Redo2, RotateCcw, Search, Shield, Trash2, Undo2, Unlock, Upload, UserPlus, Users, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { ApiError, basePath, getAPIErrorMessage } from '../api/client';
 import { api } from '../api/endpoints';
-import type { ConfigRevision, Inbound, Outbound, RoutingRule, TrafficV2Realtime, TrafficV2Snapshot } from '../api/types';
+import type { Client, ConfigRevision, ConfigValidation, Inbound, Outbound, RoutingRule, TrafficV2Realtime, TrafficV2Snapshot } from '../api/types';
 import { Card, EmptyState, Field, LoadingBlock, SpinnerButton, StatusBadge, useConfirm, useToast } from '../components/ui';
-import { inboundCore, outboundSupportsCore } from '../lib/cores';
+import { inboundCore, outboundSupportedCores, outboundSupportsCore } from '../lib/cores';
 import { showCoreApplyWarning } from '../lib/coreApply';
 import { useI18n } from '../lib/i18n';
-import { refreshTopologyWriteDependencies } from '../lib/queryInvalidation';
+import { refetchTopologyDependencies, refreshTopologyWriteDependencies } from '../lib/queryInvalidation';
 import { generatedInboundTag } from '../lib/routing';
 import { realtimeRateLabel, trafficStatusLabel } from './OverviewPage';
 import { outboundDisabledReason, requiredRouteCores, routingPayload } from './RoutingPage';
 import { movedTopologyRuleIds, replaceHistoryRuleId, type RouteHistoryEntry } from './topologyHistory';
 import { buildInboundTagLookup, buildTopologyGraph, hasTrafficConditions, withTopologyTraffic, type TopologyEdgeData, type TopologyNodeData } from './topologyGraph';
+import { ClientModal, InboundModal } from './InboundsPageForms';
+import { applyInboundCapabilitiesFromAPI, createDefaultInbound, generatedProtocolCredential } from './InboundsPage';
+import { OutboundImportModal, OutboundModal } from './OutboundsPage';
+import { simulateRoute, type RouteSimulationResult } from './topologySimulation';
+import { chooseStrategyOutbound, strategyHealthLabel, type OutboundHealth, type StrategyDraft, type StrategyMode } from './topologyStrategy';
 
 const nodeWidth = 236;
 const nodeHeight = 132;
@@ -45,6 +51,13 @@ type PendingConnection = { mode: 'create' | 'reconnect'; source: string; target:
 const routeConflictMessage = '路由已在别处变更，请检查当前规则';
 class RouteConflict extends Error {}
 type RouteTemplate = Pick<RoutingRule, 'outbound_id' | 'outbound_tag' | 'domain' | 'ip' | 'protocol' | 'rule_set' | 'enabled'> & { name: string };
+type CanvasGroup = { id: string; name: string; nodeIds: string[]; collapsed: boolean; color: string };
+type CanvasViewSnapshot = { name: string; positions: Record<string, { x: number; y: number }>; showClients: boolean; coreFilter: string; healthFilter: string; typeFilter: string; activityFilter: string };
+type SceneTemplate = { name: string; rules: Array<Pick<RoutingRule, 'domain' | 'ip' | 'protocol' | 'rule_set' | 'outbound_id' | 'outbound_tag' | 'enabled'>> };
+type LayoutDensity = 'compact' | 'comfortable' | 'spacious';
+type CanvasContextMenu = { x: number; y: number; kind: 'node' | 'edge'; nodeId?: string; ruleId?: number };
+const contextMenuWidth = 176;
+const contextMenuHeight = 220;
 
 export default function TopologyPage() {
   const { text } = useI18n();
@@ -54,6 +67,8 @@ export default function TopologyPage() {
   const inbounds = useQuery({ queryKey: ['inbounds'], queryFn: api.inbounds, staleTime: 30_000 });
   const outbounds = useQuery({ queryKey: ['outbounds'], queryFn: api.outbounds, staleTime: 30_000 });
   const routingRules = useQuery({ queryKey: ['routing-rules'], queryFn: api.routingRules, staleTime: 30_000 });
+  const inboundCapabilities = useQuery({ queryKey: ['inbound-capabilities'], queryFn: api.inboundCapabilities, staleTime: 10 * 60_000 });
+  const outboundCapabilities = useQuery({ queryKey: ['outbound-capabilities'], queryFn: api.outboundCapabilities, staleTime: 10 * 60_000 });
   const trafficSnapshot = useQuery({ queryKey: ['traffic-v2-snapshot'], queryFn: api.trafficV2Snapshot, staleTime: 1_000, refetchInterval: 5_000 });
   const xrayStatus = useQuery({ queryKey: ['xray', 'status'], queryFn: api.xrayStatus, staleTime: 5_000, refetchInterval: 15_000 });
   const singboxStatus = useQuery({ queryKey: ['singbox', 'status'], queryFn: api.singboxStatus, staleTime: 5_000, refetchInterval: 15_000 });
@@ -78,8 +93,45 @@ export default function TopologyPage() {
   const [libraryFilter, setLibraryFilter] = useState('');
   const [{ entries: routeHistory, cursor: historyCursor }, setHistory] = useState<{ entries: RouteHistoryEntry[]; cursor: number }>({ entries: [], cursor: -1 });
   const [routeTemplates, setRouteTemplates] = useState<RouteTemplate[]>(() => readRouteTemplates());
+  const [editingInbound, setEditingInbound] = useState<Inbound | null>(null);
+  const [editingClient, setEditingClient] = useState<{ inbound: Inbound; client?: Client; copyFrom?: Client } | null>(null);
+  const [editingOutbound, setEditingOutbound] = useState<Outbound | null>(null);
+  const [outboundImportOpen, setOutboundImportOpen] = useState(false);
+  const [pingResult, setPingResult] = useState<{ outboundId: number; label: string } | null>(null);
+  const [validation, setValidation] = useState<{ xray?: ConfigValidation; singbox?: ConfigValidation } | null>(null);
+  const [validationErrors, setValidationErrors] = useState<{ xray?: string; singbox?: string }>({});
+  const [validationRunning, setValidationRunning] = useState(false);
+  const [validationOpen, setValidationOpen] = useState(false);
+  const [simulatorOpen, setSimulatorOpen] = useState(false);
+  const [simulation, setSimulation] = useState<RouteSimulationResult | null>(null);
+  const [simulatorSourceId, setSimulatorSourceId] = useState('');
+  const [simulatorDomain, setSimulatorDomain] = useState('');
+  const [simulatorIP, setSimulatorIP] = useState('');
+  const [simulatorProtocol, setSimulatorProtocol] = useState('tcp');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [coreFilter, setCoreFilter] = useState<'all' | 'xray' | 'sing-box'>('all');
+  const [healthFilter, setHealthFilter] = useState<'all' | 'issues'>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'inbound' | 'client' | 'outbound'>('all');
+  const [activityFilter, setActivityFilter] = useState<'all' | 'active'>('all');
+  const [focusNodeId, setFocusNodeId] = useState('');
+  const [focusRuleId, setFocusRuleId] = useState<number | null>(null);
+  const [layoutDensity, setLayoutDensity] = useState<LayoutDensity>(() => readLayoutDensity());
+  const [contextMenu, setContextMenu] = useState<CanvasContextMenu | null>(null);
+  const [canvasMode, setCanvasMode] = useState<'topology' | 'rules'>('topology');
+  const [strategyOpen, setStrategyOpen] = useState(false);
+  const [strategy, setStrategy] = useState<StrategyDraft>(() => readStrategyDraft());
+  const [canvasGroups, setCanvasGroups] = useState<CanvasGroup[]>(() => readCanvasGroups());
+  const [viewSnapshots, setViewSnapshots] = useState<CanvasViewSnapshot[]>(() => readViewSnapshots());
+  const [lockedNodeIds, setLockedNodeIds] = useState<Set<string>>(() => new Set(readLockedNodeIds()));
+  const [sceneTemplates, setSceneTemplates] = useState<SceneTemplate[]>(() => readSceneTemplates());
+  const [scenePreview, setScenePreview] = useState<SceneTemplate | null>(null);
+  const [collapsedRouteGroups, setCollapsedRouteGroups] = useState<Set<string>>(() => new Set(readCollapsedRouteGroups()));
+  const [layoutHistory, setLayoutHistory] = useState<Array<{ before: Record<string, { x: number; y: number }>; after: Record<string, { x: number; y: number }> }>>([]);
+  const [layoutHistoryCursor, setLayoutHistoryCursor] = useState(-1);
+  const [lastHistoryKind, setLastHistoryKind] = useState<'route' | 'layout'>('route');
   const writeInProgress = useRef(false);
   const initializedLayout = useRef(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const positionStorageKey = topologyStorageKey('node-positions');
   const loading = inbounds.isLoading || outbounds.isLoading || routingRules.isLoading;
   const hasData = (inbounds.data?.length || 0) > 0 || (outbounds.data?.length || 0) > 0 || (routingRules.data?.length || 0) > 0;
@@ -108,13 +160,51 @@ export default function TopologyPage() {
     return next.map((edge) => withEdgeDefaults(working || pendingConnection ? { ...edge, reconnectable: false } : edge));
   }, [edges, pendingConnection, text, working]);
   const visibleNodes = useMemo(() => {
-    if (showClients) return displayNodes;
     const routedClientIds = new Set(graph.edges.filter((edge) => edge.data?.kind === 'client-routing').map((edge) => edge.source));
-    return displayNodes.filter((node) => node.data.kind !== 'client' || routedClientIds.has(node.id) || node.id === pendingConnection?.source);
-  }, [displayNodes, graph.edges, pendingConnection?.source, showClients]);
+    const issueNodeIds = new Set(graph.edges.filter((edge) => edge.data?.missingTarget || edge.data?.invalidTarget).flatMap((edge) => [edge.source, edge.target]));
+    return displayNodes.filter((node) => {
+      if (!showClients && node.data.kind === 'client' && !routedClientIds.has(node.id) && node.id !== pendingConnection?.source) return false;
+      if (coreFilter !== 'all' && !topologyNodeSupportsCore(node, coreFilter, inbounds.data || [], outbounds.data || [])) return false;
+      if (typeFilter !== 'all' && node.data.kind !== typeFilter) return false;
+      if (healthFilter === 'issues' && !node.data.missing && !node.data.invalid && node.data.enabled && !issueNodeIds.has(node.id)) return false;
+      if (activityFilter === 'active' && !topologyNodeHasActivity(node, displayNodes, graph.edges)) return false;
+      if (canvasGroups.some((group) => group.collapsed && group.nodeIds.includes(node.id))) return false;
+      return true;
+    });
+  }, [activityFilter, canvasGroups, coreFilter, displayNodes, graph.edges, healthFilter, inbounds.data, outbounds.data, pendingConnection?.source, showClients, typeFilter]);
   const visibleNodeIds = useMemo(() => new Set(visibleNodes.map((node) => node.id)), [visibleNodes]);
-  const visibleEdges = useMemo(() => styledEdges.filter((edge) => visibleNodeIds.has(edge.source) && visibleNodeIds.has(edge.target)), [styledEdges, visibleNodeIds]);
-  const selectedNode = visibleNodes.find((node) => node.id === selectedNodeId) || null;
+  const selectedRuleNodeIds = useMemo(() => {
+    if (!selectedRuleId) return new Set<string>();
+    return new Set(graph.edges.filter((edge) => edge.data?.ruleId === selectedRuleId).flatMap((edge) => [edge.source, edge.target]));
+  }, [graph.edges, selectedRuleId]);
+  const routeGroups = useMemo(() => {
+    const groups = new Map<string, RoutingRule[]>();
+    (routingRules.data || []).forEach((rule) => {
+      const key = rule.outbound_tag || text('未指定出站');
+      groups.set(key, [...(groups.get(key) || []), rule]);
+    });
+    return [...groups.entries()].map(([name, rules]) => ({ name, rules }));
+  }, [routingRules.data, text]);
+  const collapsedRuleIds = useMemo(() => new Set(routeGroups.filter((group) => collapsedRouteGroups.has(group.name)).flatMap((group) => group.rules.map((rule) => rule.id))), [collapsedRouteGroups, routeGroups]);
+  const collapsedEdgeSummaries = useMemo(() => {
+    const firstRuleByOutbound = new Map<string, number>();
+    const countByOutbound = new Map<string, number>();
+    for (const group of routeGroups) {
+      if (!collapsedRouteGroups.has(group.name)) continue;
+      countByOutbound.set(group.name, group.rules.length);
+      for (const rule of group.rules) firstRuleByOutbound.set(group.name + ':' + rule.id, group.rules[0].id);
+    }
+    return { firstRuleByOutbound, countByOutbound };
+  }, [collapsedRouteGroups, routeGroups]);
+  const visibleEdges = useMemo(() => styledEdges.filter((edge) => visibleNodeIds.has(edge.source) && visibleNodeIds.has(edge.target) && (!edge.data?.ruleId || !collapsedRuleIds.has(edge.data.ruleId) || isFirstCollapsedRule(edge.data.ruleId, routeGroups, collapsedRouteGroups))).map((edge) => {
+    if (!edge.data?.ruleId || !collapsedRouteGroups.size) return edge;
+    const rule = routingRules.data?.find((item) => item.id === edge.data?.ruleId);
+    const groupName = rule?.outbound_tag || '';
+    const count = collapsedEdgeSummaries.countByOutbound.get(groupName);
+    if (!count || collapsedEdgeSummaries.firstRuleByOutbound.get(groupName + ':' + rule?.id) !== rule?.id) return edge;
+    return { ...edge, label: count + ' ' + text('条规则'), data: { ...edge.data, label: count + ' ' + text('条规则') } };
+  }).map((edge) => ({ ...edge, selected: edge.selected || (!!selectedRuleId && edge.data?.ruleId === selectedRuleId), className: clsx(edge.className, !!focusRuleId && edge.data?.ruleId === focusRuleId && 'topology-edge-focus') })), [collapsedEdgeSummaries, collapsedRouteGroups, collapsedRuleIds, focusRuleId, routeGroups, routingRules.data, selectedRuleId, styledEdges, text, visibleNodeIds]);
+  const selectedNode = nodes.find((node) => node.id === selectedNodeId) || null;
   const selectedRule = routingRules.data?.find((rule) => rule.id === selectedRuleId) || null;
   const sourceEdges = selectedRule ? graph.edges.filter((edge) => edge.data?.ruleId === selectedRule.id) : [];
   const sourceId = sourceEdges.find((edge) => edge.source === selectedSourceNodeId)?.source || sourceEdges[0]?.source;
@@ -129,15 +219,227 @@ export default function TopologyPage() {
     return (routingRules.data || []).filter((rule) => ids.has(rule.id));
   }, [graph.edges, routingRules.data, selectedNode, selectedNodeId]);
 
+  const refreshCanvas = useCallback(() => refreshTopologyWriteDependencies(queryClient), [queryClient]);
+
+  const handleNodesChange = useCallback((changes: NodeChange<Node<TopologyNodeData>>[]) => {
+    const allowed = changes.filter((change) => change.type !== 'position' || !lockedNodeIds.has(change.id));
+    onNodesChange(allowed);
+  }, [lockedNodeIds, onNodesChange]);
+
+  const persistGroups = useCallback((groups: CanvasGroup[]) => {
+    setCanvasGroups(groups);
+    writeCanvasGroups(groups);
+  }, []);
+
+  const createCanvasGroup = useCallback(() => {
+    const nodeIds = selectedResources.map((node) => node.id);
+    if (!nodeIds.length) {
+      showToast(text('请先选择要分组的节点'), 'info');
+      return;
+    }
+    const name = window.prompt(text('分组名称'), text('新分组'))?.trim();
+    if (!name) return;
+    const next = [...canvasGroups, { id: 'group-' + Date.now(), name, nodeIds, collapsed: false, color: '#0f766e' }];
+    persistGroups(next);
+  }, [canvasGroups, persistGroups, selectedResources, showToast, text]);
+
+  const toggleCanvasGroup = useCallback((id: string) => {
+    persistGroups(canvasGroups.map((group) => group.id === id ? { ...group, collapsed: !group.collapsed } : group));
+  }, [canvasGroups, persistGroups]);
+
+  const removeCanvasGroup = useCallback((id: string) => {
+    persistGroups(canvasGroups.filter((group) => group.id !== id));
+  }, [canvasGroups, persistGroups]);
+
+  const toggleLockedSelection = useCallback(() => {
+    const ids = selectedResources.map((node) => node.id);
+    if (!ids.length) return;
+    const allLocked = ids.every((id) => lockedNodeIds.has(id));
+    const next = new Set(lockedNodeIds);
+    ids.forEach((id) => allLocked ? next.delete(id) : next.add(id));
+    setLockedNodeIds(next);
+    writeLockedNodeIds([...next]);
+  }, [lockedNodeIds, selectedResources]);
+
+  const saveViewSnapshot = useCallback(() => {
+    const name = window.prompt(text('视图名称'), text('新视图'))?.trim();
+    if (!name) return;
+    const snapshot: CanvasViewSnapshot = {
+      name,
+      positions: Object.fromEntries(nodes.map((node) => [node.id, node.position])),
+      showClients,
+      coreFilter,
+      healthFilter,
+      typeFilter,
+      activityFilter,
+    };
+    const next = [...viewSnapshots.filter((item) => item.name !== name), snapshot];
+    setViewSnapshots(next);
+    writeViewSnapshots(next);
+    showToast(text('视图已保存'), 'success');
+  }, [activityFilter, coreFilter, healthFilter, nodes, showClients, showToast, text, typeFilter, viewSnapshots]);
+
+  const saveSceneTemplate = useCallback(() => {
+    if (!selectedSourceRules.length) {
+      showToast(text('请先选择包含路由的入站或客户端节点'), 'info');
+      return;
+    }
+    const name = window.prompt(text('场景模板名称'), text('新场景'))?.trim();
+    if (!name) return;
+    const template: SceneTemplate = { name, rules: selectedSourceRules.map((rule) => ({ domain: rule.domain, ip: rule.ip, protocol: rule.protocol, rule_set: rule.rule_set, outbound_id: rule.outbound_id, outbound_tag: rule.outbound_tag, enabled: rule.enabled })) };
+    const next = [...sceneTemplates.filter((item) => item.name !== name), template];
+    setSceneTemplates(next);
+    writeSceneTemplates(next);
+    setScenePreview(template);
+    showToast(text('场景模板已保存'), 'success');
+  }, [sceneTemplates, selectedSourceRules, showToast, text]);
+
+  const applyPositionChange = useCallback((nextPositions: Record<string, { x: number; y: number }>) => {
+    const applicablePositions = Object.fromEntries(Object.entries(nextPositions).filter(([id, position]) => {
+      const current = nodes.find((node) => node.id === id);
+      return current && !lockedNodeIds.has(id) && (current.position.x !== position.x || current.position.y !== position.y);
+    }));
+    if (!Object.keys(applicablePositions).length) return;
+    const before = Object.fromEntries(nodes.map((node) => [node.id, node.position]));
+    setNodes((current) => current.map((node) => applicablePositions[node.id] ? { ...node, position: applicablePositions[node.id] } : node));
+    const historyEntry = { before, after: { ...before, ...applicablePositions } };
+    setLayoutHistory((entries) => [...entries.slice(0, layoutHistoryCursor + 1), historyEntry]);
+    setLayoutHistoryCursor(layoutHistoryCursor + 1);
+    setLastHistoryKind('layout');
+    writeNodePositionMap(positionStorageKey, { ...before, ...applicablePositions });
+  }, [layoutHistoryCursor, lockedNodeIds, nodes, positionStorageKey, setNodes]);
+
+  const alignSelection = useCallback((axis: 'x' | 'y') => {
+    const movable = selectedResources.filter((node) => !lockedNodeIds.has(node.id));
+    if (movable.length < 2) return;
+    const coordinate = movable[0].position[axis];
+    applyPositionChange(Object.fromEntries(movable.map((node) => [node.id, { ...node.position, [axis]: coordinate }])));
+  }, [applyPositionChange, lockedNodeIds, selectedResources]);
+
+  const distributeSelection = useCallback((axis: 'x' | 'y') => {
+    const movable = selectedResources.filter((node) => !lockedNodeIds.has(node.id)).sort((a, b) => a.position[axis] - b.position[axis]);
+    if (movable.length < 3) return;
+    const start = movable[0].position[axis];
+    const end = movable[movable.length - 1].position[axis];
+    const gap = (end - start) / (movable.length - 1);
+    applyPositionChange(Object.fromEntries(movable.map((node, index) => [node.id, { ...node.position, [axis]: start + gap * index }])));
+  }, [applyPositionChange, lockedNodeIds, selectedResources]);
+
+  const layoutSelected = useCallback(() => {
+    const movable = selectedResources.filter((node) => !lockedNodeIds.has(node.id));
+    if (movable.length < 2) return;
+    const byId = new Map(movable.map((node) => [node.id, node]));
+    const selectedEdges = graph.edges.filter((edge) => byId.has(edge.source) && byId.has(edge.target));
+    const layouted = applyLightweightLayout(movable, selectedEdges, layoutDensity);
+    applyPositionChange(Object.fromEntries(layouted.map((node) => [node.id, node.position])));
+  }, [applyPositionChange, graph.edges, layoutDensity, lockedNodeIds, selectedResources]);
+
+  const replayLayoutHistory = useCallback((direction: 'undo' | 'redo') => {
+    const index = direction === 'undo' ? layoutHistoryCursor : layoutHistoryCursor + 1;
+    const entry = layoutHistory[index];
+    if (!entry) return;
+    const positions = direction === 'undo' ? entry.before : entry.after;
+    const restored = Object.fromEntries(nodes.map((node) => [node.id, !lockedNodeIds.has(node.id) && positions[node.id] ? positions[node.id] : node.position]));
+    setNodes((current) => current.map((node) => ({ ...node, position: restored[node.id] })));
+    setLayoutHistoryCursor(direction === 'undo' ? index - 1 : index);
+    setLastHistoryKind('layout');
+    writeNodePositionMap(positionStorageKey, restored);
+  }, [layoutHistory, layoutHistoryCursor, lockedNodeIds, nodes, positionStorageKey, setNodes]);
+
+  const applyViewSnapshot = useCallback((snapshot: CanvasViewSnapshot) => {
+    const positions = Object.fromEntries(nodes.map((node) => [node.id, !lockedNodeIds.has(node.id) && snapshot.positions[node.id] ? snapshot.positions[node.id] : node.position]));
+    setNodes((current) => current.map((node) => ({ ...node, position: positions[node.id] })));
+    writeNodePositionMap(positionStorageKey, positions);
+    setShowClients(snapshot.showClients);
+    setCoreFilter(snapshot.coreFilter as typeof coreFilter);
+    setHealthFilter(snapshot.healthFilter as typeof healthFilter);
+    setTypeFilter(snapshot.typeFilter as typeof typeFilter);
+    setActivityFilter(snapshot.activityFilter as typeof activityFilter);
+    setCanvasStatus(text('已切换视图'));
+  }, [lockedNodeIds, nodes, positionStorageKey, setNodes, text]);
+
+  const validateConfiguration = useCallback(async () => {
+    setValidationRunning(true);
+    setValidationOpen(true);
+    const [xrayResult, singboxResult] = await Promise.allSettled([api.xrayValidate(), api.singboxValidate()]);
+    const next: { xray?: ConfigValidation; singbox?: ConfigValidation } = {};
+    if (xrayResult.status === 'fulfilled') next.xray = xrayResult.value;
+    if (singboxResult.status === 'fulfilled') next.singbox = singboxResult.value;
+    setValidation(next);
+    setValidationErrors({
+      xray: xrayResult.status === 'rejected' ? getAPIErrorMessage(xrayResult.reason, text('Xray 配置检查失败')) : undefined,
+      singbox: singboxResult.status === 'rejected' ? getAPIErrorMessage(singboxResult.reason, text('sing-box 配置检查失败')) : undefined,
+    });
+    setValidationRunning(false);
+    if (xrayResult.status === 'rejected' && singboxResult.status === 'rejected') {
+      const message = getAPIErrorMessage(xrayResult.reason, text('配置检查失败'));
+      setCanvasStatus(message);
+      showToast(message, 'error');
+    }
+  }, [showToast, text]);
+
+  const locateNode = useCallback((nodeId: string) => {
+    const node = nodes.find((item) => item.id === nodeId);
+    if (!node) return;
+    setShowClients(true);
+    setCoreFilter('all');
+    setHealthFilter('all');
+    setTypeFilter('all');
+    setActivityFilter('all');
+    setSelectedNodeId(node.id);
+    setSelectedRuleId(null);
+    setSelectedSourceNodeId('');
+    setFocusNodeId(node.id);
+    setFocusRuleId(null);
+    setValidationOpen(false);
+    setSimulatorOpen(false);
+    void reactFlow?.fitView({ nodes: [{ id: node.id }], padding: 0.4, duration: 220 });
+  }, [nodes, reactFlow]);
+
+  const locateRule = useCallback((ruleId: number) => {
+    const edge = graph.edges.find((item) => item.data?.ruleId === ruleId);
+    if (!edge) return;
+    const rule = routingRules.data?.find((item) => item.id === ruleId);
+    const groupName = rule?.outbound_tag || text('未指定出站');
+    if (collapsedRouteGroups.has(groupName)) {
+      const next = new Set(collapsedRouteGroups);
+      next.delete(groupName);
+      setCollapsedRouteGroups(next);
+      writeCollapsedRouteGroups([...next]);
+    }
+    setSelectedNodeId('');
+    setSelectedRuleId(ruleId);
+    setSelectedSourceNodeId(edge.source);
+    setFocusNodeId('');
+    setFocusRuleId(ruleId);
+    setValidationOpen(false);
+    setSimulatorOpen(false);
+    void reactFlow?.fitView({ nodes: [{ id: edge.source }, { id: edge.target }], padding: 0.4, duration: 220 });
+  }, [collapsedRouteGroups, graph.edges, reactFlow, routingRules.data, text]);
+
+  const searchMatches = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    if (!query) return [];
+    const nodeMatches = nodes.filter((node) => (node.data.title + ' ' + (node.data.subtitle || '') + ' ' + node.data.kind).toLowerCase().includes(query)
+      || node.data.meta.some((item) => item.value.toLowerCase().includes(query)));
+    const ruleMatches = (routingRules.data || []).filter((rule) => [rule.remark, rule.domain, rule.ip, rule.protocol, rule.outbound_tag, rule.client_email].some((value) => String(value || '').toLowerCase().includes(query)));
+    return [...nodeMatches.map((node) => ({ kind: 'node' as const, id: node.id, label: node.data.title, subtitle: node.data.kind })),
+      ...ruleMatches.map((rule) => ({ kind: 'rule' as const, id: String(rule.id), ruleId: rule.id, label: rule.remark || rule.domain || rule.ip || rule.protocol || text('全部流量'), subtitle: rule.outbound_tag }))].slice(0, 12);
+  }, [nodes, routingRules.data, searchQuery, text]);
+
   useEffect(() => {
-    const layouted = applyLightweightLayout(graph.nodes, graph.edges);
+    applyInboundCapabilitiesFromAPI(inboundCapabilities.data);
+  }, [inboundCapabilities.data]);
+
+  useEffect(() => {
+    const layouted = applyLightweightLayout(graph.nodes, graph.edges, layoutDensity);
     const positions = readNodePositions(positionStorageKey);
     setNodes((current) => mergeTopologyNodes(current, layouted, positions));
     setEdges((current) => {
       const selected = new Set(current.filter((edge) => edge.selected).map((edge) => edge.id));
       return graph.edges.map((edge) => ({ ...edge, selected: selected.has(edge.id) }));
     });
-  }, [graph, positionStorageKey, setEdges, setNodes]);
+  }, [graph, layoutDensity, positionStorageKey, setEdges, setNodes]);
 
   useEffect(() => {
     if (!reactFlow || nodes.length === 0 || initializedLayout.current) return;
@@ -178,6 +480,40 @@ export default function TopologyPage() {
     }
   }, [queryClient, showToast, text]);
 
+  const applySceneTemplate = useCallback(async (template: SceneTemplate) => {
+    const source = selectedNode ? routingSourceFromNode(selectedNode, inbounds.data || []) : null;
+    if (!source || !template.rules.length) return;
+    if (!await confirm({ title: text('应用场景模板？'), description: template.name + ' · ' + template.rules.length + ' ' + text('条规则') })) return;
+    await runWrite('应用场景模板失败', async () => {
+      for (const rule of template.rules) {
+        const target = outbounds.data?.find((item) => item.id === rule.outbound_id);
+        if (!target || !outboundSupportsCore(target, inboundCore(source.inbound))) continue;
+        await api.createRoutingRule({ ...routeSourceFields(source), ...routingPayload({ ...rule, outbound_id: target.id, outbound_tag: target.tag, enabled: rule.enabled !== false }) });
+      }
+      setScenePreview(null);
+      setCanvasStatus(text('场景模板已应用'));
+    });
+  }, [confirm, inbounds.data, outbounds.data, runWrite, selectedNode, text]);
+
+  const batchUpdateRouteGroup = useCallback(async (group: { name: string; rules: RoutingRule[] }) => {
+    const tag = window.prompt(text('目标出站 tag'), group.rules[0]?.outbound_tag || '')?.trim();
+    if (!tag) return;
+    const target = outbounds.data?.find((item) => item.tag === tag);
+    if (!target) {
+      showToast(text('目标出站不存在'), 'error');
+      return;
+    }
+    if (!await confirm({ title: text('批量修改路由目标？'), description: group.name + ' · ' + group.rules.length + ' ' + text('条规则') })) return;
+    await runWrite('批量修改路由失败', async () => {
+      for (const rule of group.rules) {
+        const source = rule.inbound_id ? inbounds.data?.find((item) => item.id === rule.inbound_id) : undefined;
+        if (source && !outboundSupportsCore(target, inboundCore(source))) continue;
+        await api.updateRoutingRule(rule.id, routingPayload({ ...rule, outbound_id: target.id, outbound_tag: target.tag }));
+      }
+      setCanvasStatus(text('路由目标已批量修改'));
+    });
+  }, [confirm, inbounds.data, outbounds.data, runWrite, showToast, text]);
+
   const reportWrite = useCallback((response: unknown, message: string) => {
     showCoreApplyWarning(response, message + '，但核心配置未生效', showToast, text);
     setCanvasStatus(text(message));
@@ -185,6 +521,7 @@ export default function TopologyPage() {
 
   const recordRouteHistory = useCallback((entry: RouteHistoryEntry) => {
     setHistory(({ entries, cursor }) => ({ entries: [...entries.slice(0, cursor + 1), entry], cursor: cursor + 1 }));
+    setLastHistoryKind('route');
   }, []);
 
   const saveRule = useCallback((payload: Record<string, unknown>, previousRule?: RoutingRule, preview?: PendingConnection) => {
@@ -235,19 +572,6 @@ export default function TopologyPage() {
     }
     return { compatible, incompatible };
   }, [canConnect, connectingSourceId, visibleNodes]);
-  const interactiveNodes = useMemo(() => visibleNodes.map((node) => {
-    if (!connectionTargets) return node;
-    const connectionClass = node.id === connectingSourceId
-      ? 'topology-node-connecting-source'
-      : connectionTargets.compatible.has(node.id)
-        ? 'topology-node-connect-compatible'
-        : connectionTargets.incompatible.has(node.id)
-          ? 'topology-node-connect-incompatible'
-          : '';
-    if (!connectionClass) return node;
-    return { ...node, className: clsx(node.className, connectionClass) };
-  }), [connectingSourceId, connectionTargets, visibleNodes]);
-
   const createConnection = useCallback((connection: Connection) => {
     if (writeInProgress.current || pendingConnection || !canConnect(connection)) return;
     const source = sourceForNode(connection.source);
@@ -316,6 +640,166 @@ export default function TopologyPage() {
     }
   }, [outbounds.data]);
 
+  const deleteNode = useCallback(async (node: Node<TopologyNodeData>) => {
+    if (writeInProgress.current || !node.data.resourceId) return;
+    const kind = node.data.kind;
+    if (kind !== 'inbound' && kind !== 'client' && kind !== 'outbound') return;
+    if (kind === 'client' && !node.data.inboundId) return;
+    const resourceId = node.data.resourceId;
+    const inbound = kind === 'inbound' ? inbounds.data?.find((item) => item.id === resourceId) : undefined;
+    const linkedRules = (routingRules.data || []).filter((rule) => kind === 'outbound'
+      ? Number(rule.outbound_id || 0) === resourceId
+      : kind === 'client'
+        ? Number(rule.client_id || 0) === resourceId
+        : Number(rule.inbound_id || 0) === resourceId || (!rule.inbound_id && rule.inbound_tag === (inbound ? generatedInboundTag(inbound) : '')));
+    if (routingRules.isError || inbounds.isError || outbounds.isError) {
+      const message = text('引用关系读取失败，请刷新后再删除');
+      setCanvasStatus(message);
+      showToast(message, 'error');
+      return;
+    }
+    const clientCount = inbound?.clients?.length || 0;
+    const affectedRules = linkedRules.map((rule) => '#' + rule.id + ' ' + (rule.domain || rule.ip || rule.protocol || text('全部流量')));
+    const description = [
+      affectedRules.length ? text('受影响路由') + '：' + affectedRules.join('、') : '',
+      clientCount ? clientCount + ' ' + text('个客户端将随入站删除') : '',
+    ].filter(Boolean).join(' · ') || undefined;
+    const confirmed = await confirm({ title: text(kind === 'inbound' ? '删除入站？' : kind === 'client' ? '删除客户端？' : '删除出站？'), description, tone: 'danger' });
+    if (!confirmed) return;
+    await runWrite('删除资源失败', async () => {
+      const response = kind === 'inbound'
+        ? await api.deleteInbound(resourceId)
+        : kind === 'client'
+          ? await api.deleteClient(node.data.inboundId!, resourceId)
+          : await api.deleteOutbound(resourceId);
+      showCoreApplyWarning(response, text('资源已删除，但核心配置未生效'), showToast, text);
+      setSelectedNodeId('');
+      setSelectedRuleId(null);
+      setCanvasStatus(text('资源已删除'));
+    });
+  }, [confirm, inbounds.data, inbounds.isError, outbounds.isError, routingRules.data, routingRules.isError, runWrite, showToast, text]);
+
+  const pingOutbound = useCallback(async (outbound: Outbound) => {
+    try {
+      const result = await api.pingOutbound(outbound.id);
+      const latency = result.latency == null ? '' : String(result.latency) + ' ms';
+      const label = [latency, result.error || ''].filter(Boolean).join(' · ');
+      setPingResult({ outboundId: outbound.id, label: label || text('测速完成') });
+    } catch (error) {
+      const message = getAPIErrorMessage(error, text('测速失败'));
+      setPingResult({ outboundId: outbound.id, label: message });
+    }
+  }, [text]);
+
+  const copyInbound = useCallback((inbound: Inbound) => {
+    const generated = createDefaultInbound();
+    setEditingInbound({
+      ...generated,
+      ...inbound,
+      id: 0,
+      uuid: generatedProtocolCredential(inbound.protocol),
+      remark: (inbound.remark || text('入站')) + ' ' + text('副本'),
+      clients: [],
+      reality_private_key: '',
+      reality_public_key: '',
+      reality_short_id: '',
+      hy2_obfs_password: '',
+      shadowtls_password: '',
+    });
+  }, [text]);
+
+  const copyClient = useCallback((inbound: Inbound, client: Client) => {
+    setEditingClient({ inbound, copyFrom: client });
+  }, []);
+
+  const copyOutbound = useCallback((outbound: Outbound) => {
+    setEditingOutbound({
+      ...outbound,
+      id: 0,
+      tag: '',
+      remark: (outbound.remark || outbound.tag || text('出站')) + ' ' + text('副本'),
+      username: '',
+      password: '',
+      source: 'manual',
+      subscription_id: undefined,
+      subscription_identity: undefined,
+      last_seen_at: undefined,
+    });
+  }, [text]);
+
+  const createRouteFromNode = useCallback((node: Node<TopologyNodeData>) => {
+    const source = sourceForNode(node.id);
+    if (!source) return;
+    const target = (outbounds.data || []).find((outbound) => outbound.tag !== 'migate-system-direct' && outboundSupportsCore(outbound, inboundCore(source.inbound)));
+    if (!target) {
+      showToast(text('没有兼容的目标出站'), 'error');
+      return;
+    }
+    const existing = routingRules.data?.find((rule) => ruleMatchesSource(rule, source) && rule.outbound_id === target.id && !hasTrafficConditions(rule));
+    if (existing) {
+      setRevisionOpen(false);
+      setSelectedNodeId('');
+      setSelectedRuleId(existing.id);
+      setSelectedSourceNodeId(node.id);
+      setCanvasStatus(text('该来源到目标的路由已存在'));
+      return;
+    }
+    setRevisionOpen(false);
+    setSelectedNodeId('');
+    setSelectedRuleId(null);
+    setSelectedSourceNodeId(node.id);
+    setPendingConnection({ mode: 'create', source: node.id, target: 'outbound:' + target.tag, draft: { id: 0, ...routeSourceFields(source), outbound_id: target.id, outbound_tag: target.tag, enabled: true } });
+    setCanvasStatus(text('待保存路由'));
+  }, [outbounds.data, routingRules.data, showToast, sourceForNode, text]);
+
+  const quickEditNode = useCallback((node: Node<TopologyNodeData>) => {
+    if (node.data.kind === 'inbound' && node.data.resourceId) {
+      const inbound = inbounds.data?.find((item) => item.id === node.data.resourceId);
+      if (inbound) setEditingInbound(inbound);
+    } else if (node.data.kind === 'client' && node.data.resourceId && node.data.inboundId) {
+      const inbound = inbounds.data?.find((item) => item.id === node.data.inboundId);
+      const client = inbound?.clients?.find((item) => item.id === node.data.resourceId);
+      if (inbound && client) setEditingClient({ inbound, client });
+    } else if (node.data.kind === 'outbound' && node.data.resourceId) {
+      const outbound = outbounds.data?.find((item) => item.id === node.data.resourceId);
+      if (outbound) setEditingOutbound(outbound);
+    }
+  }, [inbounds.data, outbounds.data]);
+
+  const quickCopyNode = useCallback((node: Node<TopologyNodeData>) => {
+    if (node.data.kind === 'inbound' && node.data.resourceId) {
+      const inbound = inbounds.data?.find((item) => item.id === node.data.resourceId);
+      if (inbound) copyInbound(inbound);
+    } else if (node.data.kind === 'client' && node.data.resourceId && node.data.inboundId) {
+      const inbound = inbounds.data?.find((item) => item.id === node.data.inboundId);
+      const client = inbound?.clients?.find((item) => item.id === node.data.resourceId);
+      if (inbound && client) copyClient(inbound, client);
+    } else if (node.data.kind === 'outbound' && node.data.resourceId) {
+      const outbound = outbounds.data?.find((item) => item.id === node.data.resourceId);
+      if (outbound) copyOutbound(outbound);
+    }
+  }, [copyClient, copyInbound, copyOutbound, inbounds.data, outbounds.data]);
+
+  const interactiveNodes = useMemo(() => visibleNodes.map((node) => {
+    const connectionClass = !connectionTargets ? '' : node.id === connectingSourceId
+      ? 'topology-node-connecting-source'
+      : connectionTargets.compatible.has(node.id)
+        ? 'topology-node-connect-compatible'
+        : connectionTargets.incompatible.has(node.id)
+          ? 'topology-node-connect-incompatible'
+          : '';
+    const core = topologyNodeCore(node, inbounds.data || [], outbounds.data || []);
+    const validationClass = core === 'xray' && validation?.xray?.valid === false || core === 'sing-box' && validation?.singbox?.valid === false ? 'topology-validation-error' : '';
+    const selected = node.selected || node.id === selectedNodeId || selectedRuleNodeIds.has(node.id);
+    const focusClass = node.id === focusNodeId ? 'topology-node-focus' : '';
+    const quickActions = {
+      onEdit: () => quickEditNode(node),
+      onCreateRoute: node.data.kind === 'inbound' || node.data.kind === 'client' ? () => createRouteFromNode(node) : undefined,
+      onCopy: () => quickCopyNode(node),
+    };
+    return { ...node, data: { ...node.data, quickActions }, selected, className: clsx(node.className, connectionClass, validationClass, focusClass) };
+  }), [connectionTargets, connectingSourceId, createRouteFromNode, focusNodeId, inbounds.data, quickCopyNode, quickEditNode, selectedNodeId, selectedRuleNodeIds, validation, visibleNodes]);
+
   const toggleNodes = useCallback((selection: Node<TopologyNodeData>[], enabled: boolean) => {
     const changed = selection.filter((node) => node.data.enabled !== enabled);
     if (!changed.length) return;
@@ -329,23 +813,40 @@ export default function TopologyPage() {
   }, [reportWrite, runWrite, text, writeNodeEnabled]);
 
   const autoLayout = useCallback(() => {
-    const layouted = applyLightweightLayout(graph.nodes, graph.edges);
-    setNodes((current) => mergeTopologyNodes(current, layouted, {}, true));
-    persistNodePositions(layouted);
+    const movable = graph.nodes.filter((node) => !lockedNodeIds.has(node.id));
+    const movableIds = new Set(movable.map((node) => node.id));
+    const layouted = applyLightweightLayout(movable, graph.edges.filter((edge) => movableIds.has(edge.source) && movableIds.has(edge.target)), layoutDensity);
+    const positions = Object.fromEntries(layouted.map((node) => [node.id, node.position]));
+    applyPositionChange(positions);
     void reactFlow?.fitView({ padding: 0.2, duration: 180 });
-  }, [graph.edges, graph.nodes, persistNodePositions, reactFlow, setNodes]);
+  }, [applyPositionChange, graph.edges, graph.nodes, layoutDensity, lockedNodeIds, reactFlow]);
+
+  const persistMovedNodes = useCallback((movedNodes: Node<TopologyNodeData>[]) => {
+    const positions = Object.fromEntries(movedNodes.filter((node) => !lockedNodeIds.has(node.id)).map((node) => [node.id, node.position]));
+    if (Object.keys(positions).length) applyPositionChange(positions);
+  }, [applyPositionChange, lockedNodeIds]);
+
+  const autoLayoutSelected = useCallback(() => {
+    const movable = selectedResources.filter((node) => !lockedNodeIds.has(node.id));
+    if (movable.length < 2) return;
+    const ids = new Set(movable.map((node) => node.id));
+    const layouted = applyLightweightLayout(movable, graph.edges.filter((edge) => ids.has(edge.source) && ids.has(edge.target)), layoutDensity);
+    applyPositionChange(Object.fromEntries(layouted.map((node) => [node.id, node.position])));
+    void reactFlow?.fitView({ nodes: layouted.map((node) => ({ id: node.id })), padding: 0.25, duration: 180 });
+  }, [applyPositionChange, graph.edges, layoutDensity, lockedNodeIds, reactFlow, selectedResources]);
 
   const saveDroppedNodePosition = useCallback((event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     const nodeId = event.dataTransfer.getData('application/migate-node');
     if (!nodeId || !reactFlow || !nodes.some((node) => node.id === nodeId)) return;
+    if (lockedNodeIds.has(nodeId)) return;
     if (nodes.find((node) => node.id === nodeId)?.data.kind === 'client') setShowClients(true);
     const position = reactFlow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
     const moved = nodes.map((node) => node.id === nodeId ? { ...node, position } : node);
     setNodes(moved);
     persistNodePositions(moved);
     setCanvasStatus(text('资源已加入画布视图'));
-  }, [nodes, persistNodePositions, reactFlow, setNodes, text]);
+  }, [lockedNodeIds, nodes, persistNodePositions, reactFlow, setNodes, text]);
 
   const createRuleFromTemplate = useCallback((template: RouteTemplate) => {
     if (writeInProgress.current || !templateSource) return;
@@ -478,6 +979,145 @@ export default function TopologyPage() {
     }
   };
 
+  const selectedInbound = selectedNode?.data.kind === 'inbound' ? inbounds.data?.find((item) => item.id === selectedNode.data.resourceId) || null : null;
+  const selectedClientInbound = selectedNode?.data.kind === 'client' && selectedNode.data.inboundId
+    ? inbounds.data?.find((item) => item.id === selectedNode.data.inboundId) || null
+    : null;
+  const selectedClient = selectedClientInbound && selectedNode?.data.kind === 'client' && selectedNode.data.resourceId
+    ? selectedClientInbound.clients?.find((client) => client.id === selectedNode.data.resourceId)
+    : undefined;
+  const selectedOutbound = selectedNode?.data.kind === 'outbound' ? outbounds.data?.find((item) => item.id === selectedNode.data.resourceId) || null : null;
+
+  const runSimulation = useCallback(() => {
+    const source = simulatorSourceId || visibleNodes.find((node) => node.data.kind === 'inbound')?.id || '';
+    const clientNode = source.startsWith('client:') ? visibleNodes.find((item) => item.id === source) : undefined;
+    const inboundId = clientNode?.data.inboundId || Number(source.replace('inbound:', ''));
+    const clientId = clientNode?.data.clientId;
+    const node = inbounds.data?.find((item) => item.id === inboundId);
+    if (!node) {
+      setSimulation(null);
+      return;
+    }
+    setSimulation(simulateRoute({ inboundId: node.id, clientId, domain: simulatorDomain, ip: simulatorIP, protocol: simulatorProtocol }, inbounds.data || [], outbounds.data || [], routingRules.data || []));
+  }, [inbounds.data, outbounds.data, routingRules.data, simulatorDomain, simulatorIP, simulatorProtocol, simulatorSourceId, visibleNodes]);
+  const topologyDiagnostics = useMemo(() => [
+    ...graph.nodes.filter((node) => node.data.missing || node.data.invalid).map((node) => ({
+      id: 'node:' + node.id,
+      nodeId: node.id,
+      title: node.data.title,
+      message: node.data.missing ? text('引用资源缺失') : text('资源与 Core 能力不兼容'),
+    })),
+    ...graph.edges.filter((edge) => edge.data?.missingTarget || edge.data?.invalidTarget).map((edge) => ({
+      id: edge.id,
+      ruleId: edge.data?.ruleId,
+      title: edge.data?.label || edge.id,
+      message: edge.data?.missingTarget ? text('路由目标出站缺失') : text('路由来源与目标 Core 不兼容'),
+    })),
+  ], [graph.edges, graph.nodes, text]);
+
+  const strategyTarget = useMemo(() => chooseStrategyOutbound(strategy, outbounds.data || []), [outbounds.data, strategy]);
+  const probeStrategy = useCallback(async () => {
+    const samples = await Promise.all(strategy.outboundIds.map(async (outboundId) => {
+      try {
+        const result = await api.pingOutbound(outboundId);
+        return { outboundId, latency: result.latency, checkedAt: Date.now() } as OutboundHealth;
+      } catch (error) {
+        return { outboundId, error: getAPIErrorMessage(error, text('测速失败')), checkedAt: Date.now() } as OutboundHealth;
+      }
+    }));
+    const next = { ...strategy, health: samples };
+    setStrategy(next);
+    writeStrategyDraft(next);
+  }, [strategy, text]);
+
+  const updateStrategy = useCallback((change: Partial<StrategyDraft>) => {
+    const next = { ...strategy, ...change };
+    setStrategy(next);
+    writeStrategyDraft(next);
+  }, [strategy]);
+  const affectedRules = useMemo(() => {
+    if (!selectedNode?.data.resourceId) return [];
+    const { kind, resourceId } = selectedNode.data;
+    const clientIds = new Set((selectedInbound?.clients || []).map((client) => client.id));
+    return (routingRules.data || []).filter((rule) => kind === 'outbound'
+      ? Number(rule.outbound_id || 0) === resourceId
+      : kind === 'client'
+        ? Number(rule.client_id || 0) === resourceId
+        : kind === 'inbound'
+          ? Number(rule.inbound_id || 0) === resourceId
+            || (!rule.inbound_id && (!rule.inbound_tag?.trim() || (!!selectedInbound && (rule.inbound_tag.trim() === generatedInboundTag(selectedInbound) || rule.inbound_tag.trim() === selectedInbound.remark.trim()))))
+            || clientIds.has(Number(rule.client_id || 0))
+          : false);
+  }, [routingRules.data, selectedInbound, selectedNode]);
+  const affectedClients = selectedNode?.data.kind === 'inbound' ? selectedInbound?.clients || [] : [];
+  const retryTopologyData = useCallback(() => {
+    void refetchTopologyDependencies(queryClient);
+  }, [queryClient]);
+  const deleteSelectedResources = useCallback(async () => {
+    const selected = selectedResources.filter((node) => node.data.resourceId && ['inbound', 'client', 'outbound'].includes(node.data.kind));
+    if (!selected.length) return;
+    const inboundIds = new Set(selected.filter((node) => node.data.kind === 'inbound').map((node) => node.data.resourceId));
+    const targets = selected.filter((node) => node.data.kind !== 'client' || !inboundIds.has(node.data.inboundId));
+    if (!await confirm({ title: text('删除所选资源？'), description: targets.length + ' ' + text('个资源将被删除，关联路由也会受到影响'), tone: 'danger' })) return;
+    await runWrite('批量删除资源失败', async () => {
+      for (const node of targets) {
+        const id = node.data.resourceId!;
+        const response = node.data.kind === 'inbound'
+          ? await api.deleteInbound(id)
+          : node.data.kind === 'client'
+            ? await api.deleteClient(node.data.inboundId!, id)
+            : await api.deleteOutbound(id);
+        showCoreApplyWarning(response, text('资源已删除，但核心配置未生效'), showToast, text);
+      }
+      setSelectedNodeId('');
+      setSelectedRuleId(null);
+      setCanvasStatus(text('所选资源已删除'));
+    });
+  }, [confirm, runWrite, selectedResources, showToast, text]);
+  const hasActiveCanvasFilter = coreFilter !== 'all' || healthFilter !== 'all' || typeFilter !== 'all' || activityFilter !== 'all' || !showClients;
+  const contextNode = contextMenu?.nodeId ? nodes.find((node) => node.id === contextMenu.nodeId) : null;
+  const contextRule = contextMenu?.ruleId ? routingRules.data?.find((rule) => rule.id === contextMenu.ruleId) : null;
+  const hasDataError = inbounds.isError || outbounds.isError || routingRules.isError;
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const editable = isEditableTarget(event.target);
+      if (event.key === 'Escape') {
+        setContextMenu(null);
+        setSearchQuery('');
+        closeInspector();
+        return;
+      }
+      if (editable) return;
+      const modifier = event.metaKey || event.ctrlKey;
+      if (modifier && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+      if (modifier && event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) {
+          if (lastHistoryKind === 'layout' && layoutHistoryCursor < layoutHistory.length - 1) replayLayoutHistory('redo');
+          else replayHistory('redo');
+        } else if (lastHistoryKind === 'layout' && layoutHistoryCursor >= 0) {
+          replayLayoutHistory('undo');
+        } else {
+          replayHistory('undo');
+        }
+        return;
+      }
+      if ((event.key === 'Delete' || event.key === 'Backspace') && !working && !pendingConnection) {
+        event.preventDefault();
+        if (selectedRuleId) void removeRules([selectedRuleId]);
+        else if (selectedResources.length > 1) void deleteSelectedResources();
+        else if (selectedNode) void deleteNode(selectedNode);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [closeInspector, deleteNode, deleteSelectedResources, lastHistoryKind, layoutHistory.length, layoutHistoryCursor, pendingConnection, removeRules, replayHistory, replayLayoutHistory, selectedNode, selectedResources.length, selectedRuleId, working]);
+
   if (loading) return <LoadingBlock />;
 
   return (
@@ -494,6 +1134,18 @@ export default function TopologyPage() {
           <p>{text('拖动连接点创建和调整路由，选择节点或连线后在右侧编辑。')}</p>
         </div>
         <div className="topology-workspace-header-actions">
+          <div className="topology-global-search">
+            <Search className="h-4 w-4" />
+            <input ref={searchInputRef} aria-label={text('搜索画布资源和路由')} value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder={text('搜索资源或路由')} />
+            {searchMatches.length ? <div className="topology-global-search-results">{searchMatches.map((match) => <button key={match.kind + ':' + match.id} onClick={() => {
+              if (match.kind === 'node') locateNode(match.id);
+              else if (match.ruleId) locateRule(match.ruleId);
+              setSearchQuery('');
+            }}><b>{match.label}</b><small>{text(match.subtitle)}</small></button>)}</div> : null}
+          </div>
+          <button className={clsx('btn secondary compact', validationOpen && 'is-active')} disabled={validationRunning} onClick={() => void validateConfiguration()}>{validationRunning ? text('检查中') : text('检查配置')}</button>
+          <button className={clsx('btn secondary compact', simulatorOpen && 'is-active')} onClick={() => { setSimulatorOpen((open) => !open); setValidationOpen(false); }}>{text('测试路由')}</button>
+          <button className={clsx('btn secondary compact', strategyOpen && 'is-active')} onClick={() => { setStrategyOpen((open) => !open); setValidationOpen(false); setSimulatorOpen(false); }}>{text('出口策略')}</button>
           <div className="topology-header-live">
             <span className="topology-header-rate"><Activity className="h-4 w-4" />{topologyRateLabel(snapshot?.total.realtime, text, trafficSnapshot.isError)}</span>
             <CoreLiveStatus label="Xray" status={xrayStatus.data?.service_status || xrayStatus.data?.status} connections={xrayStatus.data?.active_connections} />
@@ -507,39 +1159,81 @@ export default function TopologyPage() {
               <div><span className="legend-line legend-line-all" />{text('全部入站：同一条规则显示在各入站上')}</div>
               <div><span className="legend-line legend-line-default" />{text('默认出站：未命中启用规则时使用核心的默认出站')}</div>
               <div><span className="legend-line legend-line-client" />{text('虚线客户端：仅表示附属/继承入站，不是真实客户端路由规则')}</div>
+              <div className="topology-shortcut-help" aria-label={text('键盘快捷键')}>
+                <b>{text('键盘快捷键')}</b>
+                <span><kbd>Ctrl / ⌘</kbd><kbd>F</kbd><em>{text('搜索')}</em></span>
+                <span><kbd>Ctrl / ⌘</kbd><kbd>Z</kbd><em>{text('撤销')}</em></span>
+                <span><kbd>Ctrl / ⌘</kbd><kbd>Shift</kbd><kbd>Z</kbd><em>{text('重做')}</em></span>
+                <span><kbd>Delete</kbd><em>{text('删除选中')}</em></span>
+                <span><kbd>Esc</kbd><em>{text('关闭当前操作')}</em></span>
+              </div>
             </div>
           </details>
           <button className="btn secondary compact topology-layout-button" onClick={autoLayout}><RotateCcw className="h-4 w-4" />{text('自动布局')}</button>
         </div>
       </header>
 
+      {hasDataError ? <div className="topology-data-error" role="alert"><span>{text('链路数据加载失败，请重新加载后继续操作。')}</span><button className="btn secondary compact" onClick={retryTopologyData}>{text('重新加载')}</button></div> : null}
+
       {!hasData ? (
-        <EmptyState title={text('暂无链路数据')} description={text('创建入站、出站或路由规则后，将在这里看到拓扑关系。')} />
+        <div className="topology-empty-state">
+          <EmptyState title={text(hasDataError ? '暂时无法读取链路数据' : '暂无链路数据')} description={text(hasDataError ? '请重新加载资源数据，或检查服务连接状态。' : '创建入站、出站或路由规则后，将在这里看到拓扑关系。')} />
+          <div className="flex flex-wrap justify-center gap-2">
+            {hasDataError ? <button className="btn secondary" onClick={retryTopologyData}>{text('重新加载')}</button> : null}
+            <button className="btn primary" onClick={() => setEditingInbound(createDefaultInbound())}><Plus className="h-4 w-4" />{text('创建入站')}</button>
+            <button className="btn secondary" onClick={() => setEditingOutbound({ id: 0, tag: '', protocol: 'socks', enabled: true })}><Plus className="h-4 w-4" />{text('创建出站')}</button>
+          </div>
+        </div>
       ) : (
         <div className={clsx('topology-workbench', libraryOpen && 'has-library')}>
           {libraryOpen ? <aside className="topology-library">
             <div className="topology-library-heading"><h2>{text('资源库')}</h2><button className="icon-button" onClick={() => setLibraryOpen(false)} aria-label={text('关闭')}><X className="h-4 w-4" /></button></div>
+            <div className="topology-library-create-actions">
+              <button className="btn secondary compact" onClick={() => setEditingInbound(createDefaultInbound())}><Plus className="h-4 w-4" />{text('入站')}</button>
+              <details className="topology-library-create-client">
+                <summary className="btn secondary compact"><UserPlus className="h-4 w-4" />{text('客户端')}</summary>
+                <div className="topology-library-create-menu">
+                  {(inbounds.data || []).map((inbound) => {
+                    const capability = inboundCapabilities.data?.find((item) => item.protocol === inbound.protocol);
+                    const supported = capability?.credential_type !== 'none' && capability?.subscription !== 'none';
+                    return <button key={inbound.id} disabled={!supported} onClick={() => setEditingClient({ inbound })}>{inbound.remark || inbound.protocol}{!supported ? ' · ' + text('不支持客户端') : ''}</button>;
+                  })}
+                  {!inbounds.data?.length ? <span>{text('请先创建入站')}</span> : null}
+                </div>
+              </details>
+              <button className="btn secondary compact" onClick={() => setEditingOutbound({ id: 0, tag: '', protocol: 'socks', enabled: true })}><Plus className="h-4 w-4" />{text('出站')}</button>
+              <button className="btn secondary compact" onClick={() => setOutboundImportOpen(true)}><Upload className="h-4 w-4" />{text('导入链接')}</button>
+            </div>
             <label className="topology-library-search"><Search className="h-4 w-4" /><input value={libraryFilter} onChange={(event) => setLibraryFilter(event.target.value)} placeholder={text('搜索资源')} /></label>
             <div className="topology-library-list">
               {nodes.filter((node) => node.data.kind === 'inbound' || node.data.kind === 'outbound' || node.data.kind === 'client').filter((node) => (node.data.title + ' ' + (node.data.subtitle || '')).toLowerCase().includes(libraryFilter.toLowerCase())).map((node) => <div key={node.id} className="topology-library-item" draggable onDragStart={(event) => { event.dataTransfer.setData('application/migate-node', node.id); event.dataTransfer.effectAllowed = 'move'; }}><GripVertical className="h-4 w-4" /><span><b>{node.data.title}</b><small>{node.data.subtitle || text(node.data.kind)}</small></span></div>)}
             </div>
             <div className="topology-template-section"><h3>{text('路由模板')}</h3>{routeTemplates.length ? routeTemplates.map((template) => <div key={template.name} className="topology-template-row"><button disabled={working || !!pendingConnection || !templateSource || templateSource.data.kind === 'outbound'} onClick={() => createRuleFromTemplate(template)}>{template.name}<small>{template.outbound_tag}</small></button><button className="icon-button" onClick={() => removeTemplate(template.name)} aria-label={text('删除模板')}><X className="h-3 w-3" /></button></div>) : <p>{text('从已有路由保存模板。')}</p>}</div>
+            <div className="topology-template-section"><h3>{text('场景模板')}</h3><button className="btn secondary compact" onClick={saveSceneTemplate}>{text('保存当前路由')}</button>{sceneTemplates.map((template) => <div key={template.name} className="topology-template-row"><button onClick={() => setScenePreview(template)}>{template.name}<small>{template.rules.length} {text('条规则')}</small></button></div>)}</div>
+            <div className="topology-template-section"><h3>{text('画布分组')}</h3>{canvasGroups.length ? canvasGroups.map((group) => <div key={group.id} className="topology-template-row"><button onClick={() => toggleCanvasGroup(group.id)}><FolderKanban className="h-3 w-3" />{group.name}<small>{group.nodeIds.length} {text('个节点')} · {group.collapsed ? text('已折叠') : text('展开')}</small></button><button className="icon-button" onClick={() => removeCanvasGroup(group.id)} aria-label={text('删除分组')}><X className="h-3 w-3" /></button></div>) : <p>{text('选择节点后创建分组。')}</p>}</div>
+            <div className="topology-template-section"><h3>{text('路由分组')}</h3>{routeGroups.length ? routeGroups.map((group) => <div key={group.name} className="topology-template-row topology-rule-group-row"><button onClick={() => { const next = new Set(collapsedRouteGroups); if (next.has(group.name)) next.delete(group.name); else next.add(group.name); setCollapsedRouteGroups(next); writeCollapsedRouteGroups([...next]); }}><span><b>{group.name}</b><small>{group.rules.length} {text('条规则')} · {collapsedRouteGroups.has(group.name) ? text('已折叠') : text('展开')}</small></span></button><button className="icon-button" onClick={() => void batchUpdateRouteGroup(group)} aria-label={text('批量修改目标')}>{text('改目标')}</button></div>) : <p>{text('暂无路由分组。')}</p>}</div>
           </aside> : null}
 
           <Card className="topology-canvas-card">
             <div className="topology-canvas-toolbar">
-              <div className={clsx('topology-connect-guide', connectingSourceId && 'is-active')}>
-                <span className="topology-connect-guide-source">{text(connectingSourceId ? '正在创建路由' : '拖动连接点创建路由')}</span>
-                {connectingSourceId ? <><span>{text('请选择高亮的出站节点')}</span><ArrowRight className="h-4 w-4" /></> : null}
+              <div className="topology-canvas-toolbar-row topology-canvas-filter-row">
+                <span className="topology-filter-heading">{text('筛选')}</span>
+                <div className="topology-filter-actions">
+                <label>{text('核心')}<select value={coreFilter} onChange={(event) => setCoreFilter(event.target.value as typeof coreFilter)}><option value="all">{text('全部')}</option><option value="xray">Xray</option><option value="sing-box">sing-box</option></select></label>
+                <label>{text('状态')}<select value={healthFilter} onChange={(event) => setHealthFilter(event.target.value as typeof healthFilter)}><option value="all">{text('全部')}</option><option value="issues">{text('异常')}</option></select></label>
+                <label>{text('类型')}<select value={typeFilter} onChange={(event) => setTypeFilter(event.target.value as typeof typeFilter)}><option value="all">{text('全部')}</option><option value="inbound">{text('入站')}</option><option value="client">{text('客户端')}</option><option value="outbound">{text('出站')}</option></select></label>
+                <label>{text('活跃')}<select value={activityFilter} onChange={(event) => setActivityFilter(event.target.value as typeof activityFilter)}><option value="all">{text('全部')}</option><option value="active">{text('有流量')}</option></select></label>
+                <button className="topology-filter-reset" disabled={!hasActiveCanvasFilter} onClick={() => { setCoreFilter('all'); setHealthFilter('all'); setTypeFilter('all'); setActivityFilter('all'); setShowClients(true); }}>{text('清除筛选')}</button>
+                </div>
+                <span role="status" className={canvasStatus ? 'topology-sync-status' : 'topology-sync-status topology-sync-ready'}><span />{canvasStatus || text('画布位置自动保存')}</span>
               </div>
-              <span role="status" className={canvasStatus ? 'topology-sync-status' : 'topology-sync-status topology-sync-ready'}><span />{canvasStatus || text('画布位置自动保存')}</span>
             </div>
-            <ReactFlow
+            {canvasMode === 'rules' ? <RuleNodeView rules={routingRules.data || []} inbounds={inbounds.data || []} outbounds={outbounds.data || []} onLocate={locateRule} text={text} /> : <ReactFlow
               nodes={interactiveNodes}
               edges={visibleEdges}
               nodeTypes={nodeTypes}
               onInit={setReactFlow}
-              onNodesChange={onNodesChange}
+              onNodesChange={handleNodesChange}
               onEdgesChange={onEdgesChange}
               nodesDraggable
               nodesConnectable={!working && !pendingConnection}
@@ -562,21 +1256,51 @@ export default function TopologyPage() {
               onBeforeDelete={onBeforeDelete}
               onNodeClick={(_, node) => {
                 if (pendingConnection || working) return;
+                setContextMenu(null);
                 setRevisionOpen(false);
                 setSelectedNodeId(node.id);
                 setSelectedRuleId(null);
                 setSelectedSourceNodeId('');
+                setFocusNodeId(node.id);
+                setFocusRuleId(null);
               }}
               onEdgeClick={(_, edge) => {
                 if (pendingConnection || working) return;
+                setContextMenu(null);
                 setRevisionOpen(false);
-                if (edge.data?.ruleId) { setSelectedRuleId(edge.data.ruleId); setSelectedSourceNodeId(edge.source); setSelectedNodeId(''); }
+                if (edge.data?.ruleId) { setSelectedRuleId(edge.data.ruleId); setSelectedSourceNodeId(edge.source); setSelectedNodeId(''); setFocusNodeId(''); setFocusRuleId(edge.data.ruleId); }
+                else if (edge.data?.kind === 'default-direct' && visibleNodes.some((node) => node.id === edge.target)) { setSelectedNodeId(edge.target); setSelectedRuleId(null); setSelectedSourceNodeId(''); setFocusNodeId(edge.target); setFocusRuleId(null); }
                 else { closeInspector(); setCanvasStatus(text(edge.data?.kind === 'client-inherits' ? '客户端归属入站' : '默认出站')); }
               }}
-              onPaneClick={() => { if (!pendingConnection && !working) closeInspector(); }}
+              onPaneClick={() => { if (!pendingConnection && !working) { setContextMenu(null); setFocusNodeId(''); setFocusRuleId(null); closeInspector(); } }}
+              onNodeContextMenu={(event, node) => {
+                event.preventDefault();
+                const position = clampContextMenuPosition(event.clientX, event.clientY);
+                setSelectedNodeId(node.id);
+                setSelectedRuleId(null);
+                setSelectedSourceNodeId('');
+                setFocusNodeId(node.id);
+                setFocusRuleId(null);
+                setContextMenu({ ...position, kind: 'node', nodeId: node.id });
+              }}
+              onEdgeContextMenu={(event, edge) => {
+                event.preventDefault();
+                if (!edge.data?.ruleId) return;
+                const position = clampContextMenuPosition(event.clientX, event.clientY);
+                setSelectedNodeId('');
+                setSelectedRuleId(edge.data.ruleId);
+                setSelectedSourceNodeId(edge.source);
+                setFocusNodeId('');
+                setFocusRuleId(edge.data.ruleId);
+                setContextMenu({ ...position, kind: 'edge', ruleId: edge.data.ruleId });
+              }}
+              onPaneContextMenu={(event) => {
+                event.preventDefault();
+                setContextMenu(null);
+              }}
               onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; }}
               onDrop={saveDroppedNodePosition}
-              onNodeDragStop={(_, __, movedNodes) => persistNodePositions(nodes.map((node) => movedNodes.find((moved) => moved.id === node.id) || node))}
+              onNodeDragStop={(_, __, movedNodes) => persistMovedNodes(movedNodes)}
               fitView
               fitViewOptions={{ padding: 0.2 }}
               minZoom={0.25}
@@ -585,21 +1309,68 @@ export default function TopologyPage() {
               <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
               <MiniMap pannable zoomable nodeStrokeWidth={3} nodeColor={miniMapNodeColor} />
               <Controls showInteractive={false} />
-            </ReactFlow>
+            </ReactFlow>}
+            {contextMenu ? <div className="topology-context-menu" role="menu" aria-label={text(contextMenu.kind === 'node' ? '节点操作' : '路由操作')} style={{ left: contextMenu.x, top: contextMenu.y }} onClick={(event) => event.stopPropagation()} onContextMenu={(event) => event.preventDefault()}>
+              {contextMenu.kind === 'node' && contextNode ? <>
+                <strong>{contextNode.data.title}</strong>
+                <button role="menuitem" onClick={() => { quickEditNode(contextNode); setContextMenu(null); }}>{text('编辑')}</button>
+                {(contextNode.data.kind === 'inbound' || contextNode.data.kind === 'client') ? <button role="menuitem" onClick={() => { createRouteFromNode(contextNode); setContextMenu(null); }}>{text('创建路由')}</button> : null}
+                <button role="menuitem" onClick={() => { quickCopyNode(contextNode); setContextMenu(null); }}>{text('复制')}</button>
+                <button role="menuitem" className="is-danger" onClick={() => { void deleteNode(contextNode); setContextMenu(null); }}>{text('删除')}</button>
+              </> : null}
+              {contextMenu.kind === 'edge' && contextRule ? <>
+                <strong>{text('路由规则')} #{contextRule.id}</strong>
+                <button role="menuitem" onClick={() => { locateRule(contextRule.id); setContextMenu(null); }}>{text('编辑')}</button>
+                <button role="menuitem" onClick={() => { void copyRule(contextRule); setContextMenu(null); }}>{text('复制')}</button>
+                <button role="menuitem" className="is-danger" onClick={() => { void removeRules([contextRule.id]); setContextMenu(null); }}>{text('删除')}</button>
+              </> : null}
+            </div> : null}
             <div className="topology-bottom-toolbar">
-              <div className="topology-bottom-toolbar-group">
+              <div className="topology-bottom-toolbar-group topology-bottom-toolbar-primary">
                 <button className={clsx('topology-tool-button', libraryOpen && 'is-active')} onClick={() => setLibraryOpen((open) => !open)}><Library className="h-4 w-4" />{text('资源库')}</button>
                 <button className="topology-tool-button" onClick={() => setShowClients((show) => !show)}><Users className="h-4 w-4" />{text(showClients ? '折叠客户端' : '展开客户端')}</button>
+                <button className={clsx('topology-tool-button', canvasMode === 'rules' && 'is-active')} onClick={() => setCanvasMode((mode) => mode === 'rules' ? 'topology' : 'rules')}><FolderKanban className="h-4 w-4" />{text(canvasMode === 'rules' ? '拓扑视图' : '规则视图')}</button>
+                <label className="topology-density-control">{text('密度')}<select className="topology-density-select" value={layoutDensity} onChange={(event) => { const density = event.target.value as LayoutDensity; setLayoutDensity(density); writeLayoutDensity(density); }}><option value="compact">{text('紧凑')}</option><option value="comfortable">{text('标准')}</option><option value="spacious">{text('宽松')}</option></select></label>
               </div>
               <div className="topology-bottom-toolbar-group topology-history-actions">
-                <button className="topology-tool-button" disabled={historyCursor < 0 || working || !!pendingConnection} onClick={() => replayHistory('undo')}><Undo2 className="h-4 w-4" />{text('撤销')}</button>
-                <button className="topology-tool-button" disabled={historyCursor >= routeHistory.length - 1 || working || !!pendingConnection} onClick={() => replayHistory('redo')}><Redo2 className="h-4 w-4" />{text('重做')}</button>
+                <button className="topology-tool-button" disabled={(historyCursor < 0 && layoutHistoryCursor < 0) || working || !!pendingConnection} onClick={() => lastHistoryKind === 'layout' && layoutHistoryCursor >= 0 ? replayLayoutHistory('undo') : replayHistory('undo')}><Undo2 className="h-4 w-4" />{text('撤销')}</button>
+                <button className="topology-tool-button" disabled={(historyCursor >= routeHistory.length - 1 && layoutHistoryCursor >= layoutHistory.length - 1) || working || !!pendingConnection} onClick={() => lastHistoryKind === 'layout' && layoutHistoryCursor < layoutHistory.length - 1 ? replayLayoutHistory('redo') : replayHistory('redo')}><Redo2 className="h-4 w-4" />{text('重做')}</button>
                 <button className={clsx('topology-tool-button', revisionOpen && 'is-active')} aria-pressed={revisionOpen} disabled={working || !!pendingConnection} onClick={() => setRevisionOpen((open) => !open)}><History className="h-4 w-4" />{text('历史')}</button>
               </div>
-              {selectedResources.length > 0 ? <div className="topology-bulk-actions topology-bottom-selection"><span>{selectedResources.length} {text('项已选')}</span><button className="topology-tool-button" disabled={working || !!pendingConnection} onClick={() => void toggleNodes(selectedResources, true)}>{text('启用')}</button><button className="topology-tool-button" disabled={working || !!pendingConnection} onClick={() => void toggleNodes(selectedResources, false)}>{text('停用')}</button></div> : null}
+              <details className="topology-more-tools">
+                <summary className="topology-tool-button">{text('更多')}</summary>
+                <div className="topology-more-tools-panel">
+                  <button className="topology-tool-button" disabled={!selectedResources.length} onClick={createCanvasGroup}><FolderKanban className="h-4 w-4" />{text('创建分组')}</button>
+                  <button className="topology-tool-button" disabled={!selectedResources.length} onClick={toggleLockedSelection}>{selectedResources.length && selectedResources.every((node) => lockedNodeIds.has(node.id)) ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}{text('锁定')}</button>
+                  <button className="topology-tool-button" disabled={selectedResources.length < 2} onClick={() => alignSelection('x')}>{text('左对齐')}</button>
+                  <button className="topology-tool-button" disabled={selectedResources.length < 3} onClick={() => distributeSelection('x')}>{text('水平分布')}</button>
+                  <button className="topology-tool-button" disabled={selectedResources.length < 2} onClick={autoLayoutSelected}><RotateCcw className="h-4 w-4" />{text('整理选中')}</button>
+                  <button className="topology-tool-button" onClick={saveViewSnapshot}>{text('保存视图')}</button>
+                  {viewSnapshots.length ? <select className="topology-view-select" aria-label={text('切换视图')} value="" onChange={(event) => { const snapshot = viewSnapshots.find((item) => item.name === event.target.value); if (snapshot) applyViewSnapshot(snapshot); }}><option value="">{text('切换视图')}</option>{viewSnapshots.map((snapshot) => <option key={snapshot.name} value={snapshot.name}>{snapshot.name}</option>)}</select> : null}
+                  {selectedResources.length > 0 ? <div className="topology-bulk-actions topology-more-tools-bulk"><span>{selectedResources.length} {text('项已选')}</span><button className="topology-tool-button" disabled={working || !!pendingConnection} onClick={() => void toggleNodes(selectedResources, true)}>{text('启用')}</button><button className="topology-tool-button" disabled={working || !!pendingConnection} onClick={() => void toggleNodes(selectedResources, false)}>{text('停用')}</button><button className="topology-tool-button" disabled={working || !!pendingConnection} onClick={createCanvasGroup}>{text('分组')}</button><button className="topology-tool-button" disabled={working || !!pendingConnection} onClick={toggleLockedSelection}>{text('锁定')}</button><button className="topology-tool-button is-danger" disabled={working || !!pendingConnection} onClick={() => void deleteSelectedResources()}>{text('删除选中')}</button></div> : null}
+                </div>
+              </details>
             </div>
           </Card>
 
+          {validationOpen ? <ValidationPanel validation={validation} errors={validationErrors} running={validationRunning} diagnostics={topologyDiagnostics} onLocate={locateNode} onLocateRule={locateRule} text={text} /> : null}
+          {strategyOpen ? <StrategyPanel strategy={strategy} outbounds={outbounds.data || []} selected={strategyTarget} onChange={updateStrategy} onProbe={() => void probeStrategy()} text={text} /> : null}
+          {scenePreview ? <SceneTemplatePreview template={scenePreview} onApply={() => void applySceneTemplate(scenePreview)} onClose={() => setScenePreview(null)} text={text} /> : null}
+          {simulatorOpen ? <RouteSimulatorPanel
+            inbounds={inbounds.data || []}
+            result={simulation}
+            sourceId={simulatorSourceId}
+            domain={simulatorDomain}
+            ip={simulatorIP}
+            protocol={simulatorProtocol}
+            onSourceChange={setSimulatorSourceId}
+            onDomainChange={setSimulatorDomain}
+            onIPChange={setSimulatorIP}
+            onProtocolChange={setSimulatorProtocol}
+            onRun={runSimulation}
+            onLocateRule={locateRule}
+            text={text}
+          /> : null}
           {revisionOpen ? <RevisionHistory revisions={revisions.data || []} loading={revisions.isLoading} error={revisions.isError} text={text} /> : null}
           {(selectedNode || selectedRule || draftRule) ? <TopologyInspector
             key={draftRule ? pendingConnection.source : selectedRule?.id || selectedNode?.id}
@@ -621,6 +1392,24 @@ export default function TopologyPage() {
             onMoveRule={(from, to) => { const before = (routingRules.data || []).map((rule) => rule.id); reorderRules(movedTopologyRuleIds(before, selectedSourceRules.map((rule) => rule.id), from, to), before); }}
             onCopyRule={() => selectedRule && void copyRule(selectedRule)}
             onSaveTemplate={() => selectedRule && saveTemplate(selectedRule)}
+            onEditResource={() => {
+              if (selectedInbound) setEditingInbound(selectedInbound);
+              else if (selectedClient && selectedClientInbound) setEditingClient({ inbound: selectedClientInbound, client: selectedClient });
+              else if (selectedOutbound) setEditingOutbound(selectedOutbound);
+            }}
+            onAddClient={() => selectedInbound && setEditingClient({ inbound: selectedInbound })}
+            onCopyResource={() => {
+              if (selectedInbound) copyInbound(selectedInbound);
+              else if (selectedClient && selectedClientInbound) copyClient(selectedClientInbound, selectedClient);
+              else if (selectedOutbound) copyOutbound(selectedOutbound);
+            }}
+            onCreateRoute={() => selectedNode && void createRouteFromNode(selectedNode)}
+            onDeleteResource={() => selectedNode && void deleteNode(selectedNode)}
+            onPingOutbound={() => selectedOutbound && void pingOutbound(selectedOutbound)}
+            pingResult={selectedOutbound && pingResult?.outboundId === selectedOutbound.id ? pingResult.label : undefined}
+            affectedRules={affectedRules}
+            affectedClients={affectedClients}
+            onLocateRule={locateRule}
           /> : !revisionOpen && <TopologyOverviewPanel
             stats={stats}
             snapshot={snapshot}
@@ -631,9 +1420,53 @@ export default function TopologyPage() {
           />}
         </div>
       )}
+      {editingInbound ? <InboundModal inbound={editingInbound} onClose={() => setEditingInbound(null)} onSaved={() => { setEditingInbound(null); void refreshCanvas(); }} /> : null}
+      {editingClient ? <ClientModal inbound={editingClient.inbound} client={editingClient.client} copyFrom={editingClient.copyFrom} onClose={() => setEditingClient(null)} onSaved={() => { setEditingClient(null); void refreshCanvas(); }} /> : null}
+      {editingOutbound ? <OutboundModal outbound={editingOutbound} capabilities={outboundCapabilities.data || []} onClose={() => setEditingOutbound(null)} onSaved={() => { setEditingOutbound(null); void refreshCanvas(); }} /> : null}
+      {outboundImportOpen ? <OutboundImportModal capabilities={outboundCapabilities.data || []} onClose={() => setOutboundImportOpen(false)} onImported={() => { setOutboundImportOpen(false); void refreshCanvas(); }} /> : null}
     </div>
   );
 
+}
+
+function ValidationPanel({ validation, errors, running, diagnostics, onLocate, onLocateRule, text }: { validation: { xray?: ConfigValidation; singbox?: ConfigValidation } | null; errors: { xray?: string; singbox?: string }; running: boolean; diagnostics: Array<{ id: string; nodeId?: string; ruleId?: number; title: string; message: string }>; onLocate: (nodeId: string) => void; onLocateRule: (id: number) => void; text: (value: string) => string }) {
+  const items = [['xray', validation?.xray], ['sing-box', validation?.singbox]] as Array<[string, ConfigValidation | undefined]>;
+  return <aside className="topology-inspector topology-validation-panel">
+    <div className="topology-inspector-header"><div><div className="topology-inspector-kicker">{text('诊断')}</div><h2>{text('配置检查')}</h2></div></div>
+    {running ? <div className="topology-inspector-note">{text('正在检查 Xray 和 sing-box 配置')}</div> : null}
+    {!running && !validation ? <div className="topology-inspector-note">{text('点击“检查配置”读取当前配置验证结果')}</div> : null}
+    {items.map(([core, result]) => <div key={core} className="topology-validation-item"><div><strong>{core}</strong><StatusBadge enabled={result?.valid === true}>{errors[core === 'xray' ? 'xray' : 'singbox'] ? text('检查失败') : result ? result.valid ? text('通过') : text('失败') : text('未检查')}</StatusBadge></div>{errors[core === 'xray' ? 'xray' : 'singbox'] ? <p>{errors[core === 'xray' ? 'xray' : 'singbox']}</p> : null}{result?.error ? <p>{result.error}</p> : null}{result?.warnings?.map((warning) => <p key={warning}>{text('警告')} · {warning}</p>)}</div>)}
+    {diagnostics.length ? <section className="topology-overview-section"><h3>{text('拓扑问题')}</h3>{diagnostics.map((item) => <button key={item.id} className="topology-diagnostic-item" onClick={() => item.ruleId ? onLocateRule(item.ruleId) : item.nodeId && onLocate(item.nodeId)}><b>{item.title}</b><span>{item.message}</span></button>)}</section> : <div className="topology-inspector-note">{text('未发现可定位的拓扑问题')}</div>}
+  </aside>;
+}
+
+function SceneTemplatePreview({ template, onApply, onClose, text }: { template: SceneTemplate; onApply: () => void; onClose: () => void; text: (value: string) => string }) {
+  return <aside className="topology-inspector topology-template-preview"><div className="topology-inspector-header"><div><div className="topology-inspector-kicker">{text('模板预览')}</div><h2>{template.name}</h2></div><button className="icon-button" onClick={onClose} aria-label={text('关闭')}><X className="h-4 w-4" /></button></div><div className="topology-inspector-note">{text('应用前请检查每条规则的目标出站和条件。')}</div><div className="topology-template-preview-list">{template.rules.map((rule, index) => <div key={index} className="topology-diagnostic-item"><b>{index + 1}. {rule.domain || rule.ip || rule.protocol || text('全部流量')}</b><span>{rule.outbound_tag || text('目标出站缺失')} · {rule.enabled === false ? text('停用') : text('启用')}</span></div>)}</div><div className="topology-inspector-actions"><button className="btn secondary" onClick={onClose}>{text('取消')}</button><button className="btn primary" onClick={onApply}>{text('应用模板')}</button></div></aside>;
+}
+
+function RuleNodeView({ rules, inbounds, outbounds, onLocate, text }: { rules: RoutingRule[]; inbounds: Inbound[]; outbounds: Outbound[]; onLocate: (id: number) => void; text: (value: string) => string }) {
+  return <div className="topology-rule-node-view">{rules.length ? rules.map((rule, index) => {
+    const inbound = rule.inbound_id ? inbounds.find((item) => item.id === rule.inbound_id) : undefined;
+    const outbound = outbounds.find((item) => item.id === rule.outbound_id || item.tag === rule.outbound_tag);
+    return <button key={rule.id} className={clsx('topology-rule-node-card', rule.enabled === false && 'is-disabled')} onClick={() => onLocate(rule.id)}><div className="topology-rule-node-card-header"><span>#{index + 1}</span><b>{rule.remark || text('路由规则') + ' #' + rule.id}</b><StatusBadge enabled={rule.enabled !== false}>{rule.enabled === false ? text('停用') : text('启用')}</StatusBadge></div><div className="topology-rule-node-path"><span>{rule.client_email || inbound?.remark || text('全部入站')}</span><ArrowRight className="h-3 w-3" /><strong>{outbound?.remark || outbound?.tag || rule.outbound_tag || text('缺少出站')}</strong></div><div className="topology-rule-node-conditions">{rule.domain || rule.ip || rule.protocol || rule.rule_set || text('全部流量')}</div></button>;
+  }) : <EmptyState title={text('暂无路由规则')} />}</div>;
+}
+
+function RouteSimulatorPanel({ inbounds, result, sourceId, domain, ip, protocol, onSourceChange, onDomainChange, onIPChange, onProtocolChange, onRun, onLocateRule, text }: { inbounds: Inbound[]; result: RouteSimulationResult | null; sourceId: string; domain: string; ip: string; protocol: string; onSourceChange: (value: string) => void; onDomainChange: (value: string) => void; onIPChange: (value: string) => void; onProtocolChange: (value: string) => void; onRun: () => void; onLocateRule: (id: number) => void; text: (value: string) => string }) {
+  return <aside className="topology-inspector topology-simulator-panel">
+    <div className="topology-inspector-header"><div><div className="topology-inspector-kicker">{text('路由诊断')}</div><h2>{text('测试路由')}</h2></div></div>
+    <Field label={text('来源入站或客户端')}><select value={sourceId || (inbounds[0] ? 'inbound:' + inbounds[0].id : '')} onChange={(event) => onSourceChange(event.target.value)}>{inbounds.map((inbound) => <optgroup key={inbound.id} label={inbound.remark || inbound.protocol}><option value={'inbound:' + inbound.id}>{text('全部客户端')}</option>{(inbound.clients || []).map((client) => <option key={client.id} value={'client:' + client.id}>{client.email}</option>)}</optgroup>)}</select></Field>
+    <Field label={text('目标域名')}><input value={domain} onChange={(event) => onDomainChange(event.target.value)} placeholder="example.com" /></Field>
+    <Field label={text('目标 IP')}><input value={ip} onChange={(event) => onIPChange(event.target.value)} placeholder="192.0.2.1" /></Field>
+    <Field label={text('协议')}><input value={protocol} onChange={(event) => onProtocolChange(event.target.value)} placeholder="tcp" /></Field>
+    <button className="btn primary" onClick={onRun}>{text('开始测试')}</button>
+    {result ? <section className="topology-simulation-result"><div className="topology-inspector-path"><span>{result.core || text('未知 Core')}</span><span>→</span><strong>{result.outbound?.remark || result.outbound?.tag || text('默认出站')}</strong></div>{result.matchedRule ? <button className="topology-diagnostic-item" onClick={() => onLocateRule(result.matchedRule!.id)}><b>{text('命中规则')} #{result.matchedRule.id}</b><span>{result.matchedRule.domain || result.matchedRule.ip || result.matchedRule.protocol || text('全部流量')}</span></button> : <div className="topology-inspector-note">{text('未命中可模拟规则，将使用默认出站')}</div>}{result.uncertain ? <div className="topology-inspector-note">{text('结果包含规则集，最终判断需要核心运行时确认')}</div> : null}{result.unmatchedRules.slice(0, 6).map((item) => <button key={item.rule.id} className="topology-diagnostic-item" onClick={() => onLocateRule(item.rule.id)}><b>#{item.rule.id}</b><span>{item.reason}</span></button>)}</section> : null}
+  </aside>;
+}
+
+function StrategyPanel({ strategy, outbounds, selected, onChange, onProbe, text }: { strategy: StrategyDraft; outbounds: Outbound[]; selected?: Outbound; onChange: (change: Partial<StrategyDraft>) => void; onProbe: () => void; text: (value: string) => string }) {
+  const mode = strategy.mode;
+  return <aside className="topology-inspector topology-strategy-panel"><div className="topology-inspector-header"><div><div className="topology-inspector-kicker">{text('P3 出口策略')}</div><h2>{text('出口策略工作台')}</h2></div></div><div className="topology-inspector-note">{text('当前为画布预览，策略尚未写入核心配置。')}</div><Field label={text('策略模式')}><select value={mode} onChange={(event) => onChange({ mode: event.target.value as StrategyMode })}><option value="selector">{text('手动选择')}</option><option value="fallback">{text('故障转移')}</option><option value="load-balance">{text('负载均衡')}</option></select></Field><Field label={text('策略名称')}><input value={strategy.name} onChange={(event) => onChange({ name: event.target.value })} /></Field><div className="topology-strategy-outbounds"><strong>{text('候选出站')}</strong>{outbounds.filter((item) => item.tag !== 'migate-system-direct').map((outbound) => <label key={outbound.id}><input type="checkbox" checked={strategy.outboundIds.includes(outbound.id)} onChange={(event) => onChange({ outboundIds: event.target.checked ? [...strategy.outboundIds, outbound.id] : strategy.outboundIds.filter((id) => id !== outbound.id) })} /> <span>{outbound.remark || outbound.tag}</span><small>{strategyHealthLabel(strategy.health.find((sample) => sample.outboundId === outbound.id))}</small></label>)}</div>{mode === 'selector' ? <Field label={text('当前选择')}><select value={strategy.selectedId || ''} onChange={(event) => onChange({ selectedId: Number(event.target.value) || undefined })}><option value="">{text('自动使用第一个')}</option>{outbounds.filter((item) => strategy.outboundIds.includes(item.id)).map((outbound) => <option key={outbound.id} value={outbound.id}>{outbound.remark || outbound.tag}</option>)}</select></Field> : null}<button className="btn secondary" onClick={onProbe}>{text('检测候选出站')}</button><div className="topology-inspector-path"><span>{text('当前预览出口')}</span><span>→</span><strong>{selected?.remark || selected?.tag || text('暂无可用出站')}</strong></div></aside>;
 }
 
 function TopologyOverviewPanel({ stats, snapshot, trafficUnavailable, xrayStatus, singboxStatus, text }: {
@@ -665,7 +1498,7 @@ function TopologyOverviewPanel({ stats, snapshot, trafficUnavailable, xrayStatus
   </aside>;
 }
 
-function TopologyInspector({ node, rule, source, target, inbounds, outbounds, working, hidden, trafficUnavailable, onClose, onPreviewTarget, onToggle, onSaveRule, onDeleteRule, rules, onMoveRule, onCopyRule, onSaveTemplate }: {
+function TopologyInspector({ node, rule, source, target, inbounds, outbounds, working, hidden, trafficUnavailable, onClose, onPreviewTarget, onToggle, onSaveRule, onDeleteRule, rules, onMoveRule, onCopyRule, onSaveTemplate, onEditResource, onAddClient, onCopyResource, onCreateRoute, onDeleteResource, onPingOutbound, pingResult, affectedRules, affectedClients, onLocateRule }: {
   node: Node<TopologyNodeData> | null;
   rule: RoutingRule | null;
   source: Node<TopologyNodeData> | null;
@@ -684,6 +1517,16 @@ function TopologyInspector({ node, rule, source, target, inbounds, outbounds, wo
   onMoveRule: (from: number, to: number) => void;
   onCopyRule: () => void;
   onSaveTemplate: () => void;
+  onEditResource: () => void;
+  onAddClient: () => void;
+  onCopyResource: () => void;
+  onCreateRoute: () => void;
+  onDeleteResource: () => void;
+  onPingOutbound: () => void;
+  pingResult?: string;
+  affectedRules: RoutingRule[];
+  affectedClients: Client[];
+  onLocateRule: (id: number) => void;
 }) {
   const { text } = useI18n();
   const [edit, setEdit] = useState<{ base: RoutingRule; draft: RoutingRule }>();
@@ -694,6 +1537,7 @@ function TopologyInspector({ node, rule, source, target, inbounds, outbounds, wo
   const selectedOutbound = compatibleTargets.find((item) => item.id === Number(draft?.outbound_id || 0));
   const creating = rule?.id === 0;
   const hasChanges = !!draft && !!rule && !sameRule(draft, rule);
+  const [nodeTab, setNodeTab] = useState<'overview' | 'routes' | 'diagnostics'>('overview');
 
   if (rule && draft) {
     return <aside className="topology-inspector" hidden={hidden}>
@@ -716,7 +1560,7 @@ function TopologyInspector({ node, rule, source, target, inbounds, outbounds, wo
       <Field label={text('域名匹配')} help={text('逗号或换行分隔，留空表示不设置域名条件。')}><textarea rows={3} value={draft.domain || ''} onChange={(event) => setDraft({ ...draft, domain: event.target.value })} /></Field>
       <Field label={text('IP 匹配')} help={text('支持 CIDR、单 IP 和 geoip 标签。')}><textarea rows={3} value={draft.ip || ''} onChange={(event) => setDraft({ ...draft, ip: event.target.value })} /></Field>
       <Field label={text('协议匹配')}><input value={draft.protocol || ''} onChange={(event) => setDraft({ ...draft, protocol: event.target.value })} placeholder="dns, bittorrent" /></Field>
-      <div className="topology-inspector-note">{text('规则集条件暂未接入双核心配置生成。')}</div>
+      <Field label={text('规则集')} help={text('当前为保留字段，保存后是否生效取决于核心配置生成能力。')}><textarea rows={2} value={draft.rule_set || ''} onChange={(event) => setDraft({ ...draft, rule_set: event.target.value })} /></Field>
       <div className="topology-inspector-actions">
         {creating ? <button className="btn secondary" disabled={working} onClick={onClose}>{text('取消')}</button> : <>
           <button className="btn danger" disabled={working} onClick={onDeleteRule}><Trash2 className="h-4 w-4" />{text('删除')}</button>
@@ -739,7 +1583,22 @@ function TopologyInspector({ node, rule, source, target, inbounds, outbounds, wo
       {(node.data.kind === 'inbound' || node.data.kind === 'client') ? <div><dt>{text('实时速率')}</dt><dd>{topologyRateLabel(node.data.realtime, text, trafficUnavailable)}</dd></div> : null}
     </dl>
     {canToggle ? <button className="btn secondary topology-inspector-toggle-action" disabled={working} onClick={onToggle}><Power className="h-4 w-4" />{text(node.data.enabled ? '停用资源' : '启用资源')}</button> : null}
-    {(node.data.kind === 'inbound' || node.data.kind === 'client') && rules.length > 0 ? <div className="topology-rule-order">
+    {node.data.kind === 'inbound' || node.data.kind === 'client' || node.data.kind === 'outbound' ? <div className={clsx('topology-inspector-actions', 'topology-resource-actions', 'topology-resource-actions-' + node.data.kind)}>
+      <button className="btn secondary" disabled={working} onClick={onEditResource}><Edit2 className="h-4 w-4" />{text('编辑')}</button>
+      {node.data.kind === 'inbound' ? <button className="btn secondary" disabled={working} onClick={onAddClient}><UserPlus className="h-4 w-4" />{text('添加客户端')}</button> : null}
+      {node.data.kind !== 'outbound' ? <button className="btn secondary" disabled={working} onClick={onCreateRoute}><ArrowRight className="h-4 w-4" />{text('创建路由')}</button> : null}
+      {node.data.kind === 'outbound' ? <button className="btn secondary" disabled={working} onClick={onPingOutbound}><Gauge className="h-4 w-4" />{text('测速')}</button> : null}
+      <button className="btn secondary" disabled={working} onClick={onCopyResource}><Copy className="h-4 w-4" />{text('复制')}</button>
+      <button className="btn danger" disabled={working} onClick={onDeleteResource}><Trash2 className="h-4 w-4" />{text('删除')}</button>
+    </div> : null}
+    {pingResult ? <div className="topology-inspector-note">{text('最近测速')} · {pingResult}</div> : null}
+    <div className="topology-inspector-tabs" role="tablist" aria-label={text('节点信息')}>
+      <button className={clsx(nodeTab === 'overview' && 'is-active')} role="tab" aria-selected={nodeTab === 'overview'} onClick={() => setNodeTab('overview')}>{text('概览')}</button>
+      <button className={clsx(nodeTab === 'routes' && 'is-active')} role="tab" aria-selected={nodeTab === 'routes'} onClick={() => setNodeTab('routes')}>{text('路由')}</button>
+      <button className={clsx(nodeTab === 'diagnostics' && 'is-active')} role="tab" aria-selected={nodeTab === 'diagnostics'} onClick={() => setNodeTab('diagnostics')}>{text('诊断')}</button>
+    </div>
+    {nodeTab === 'overview' && (node.data.kind === 'outbound' || node.data.kind === 'inbound' || node.data.kind === 'client') ? <section className="topology-overview-section"><h3>{text('影响分析')}</h3><div className="topology-impact-grid"><div><b>{affectedRules.length}</b><span>{text('受影响路由')}</span></div><div><b>{affectedClients.length}</b><span>{text('关联客户端')}</span></div><div><b>{node.data.missing || node.data.invalid ? 1 : 0}</b><span>{text('异常引用')}</span></div></div>{node.data.kind === 'inbound' ? <p>{text('停用或删除此入站会影响')} {affectedClients.length} {text('个客户端和')} {affectedRules.length} {text('条路由')}</p> : null}{node.data.kind === 'client' ? <p>{text('停用或删除此客户端会影响')} {affectedRules.length} {text('条客户端路由')}</p> : null}{node.data.kind === 'outbound' ? <p>{text('停用、修改关键配置或删除此出站会影响')} {affectedRules.length} {text('条路由')}</p> : null}{affectedClients.slice(0, 8).map((client) => <div key={client.id} className="topology-diagnostic-item"><b>{client.email}</b><span>{client.enabled ? text('已启用') : text('已停用')}</span></div>)}{affectedRules.slice(0, 8).map((item) => <button key={item.id} className="topology-diagnostic-item" onClick={() => onLocateRule(item.id)}><b>#{item.id} {item.domain || item.ip || item.protocol || text('全部流量')}</b><span>{item.inbound_tag || item.client_email || text('全部入站')}</span></button>)}{affectedRules.length > 8 ? <p>{text('还有')} {affectedRules.length - 8} {text('条路由')}</p> : null}</section> : null}
+    {nodeTab === 'routes' && (node.data.kind === 'inbound' || node.data.kind === 'client') && rules.length > 0 ? <div className="topology-rule-order">
       <h3>{text('路由优先级')}</h3>
       {rules.map((item, index) => <div key={item.id} draggable={!working}
         onDragStart={(event) => {
@@ -761,7 +1620,7 @@ function TopologyInspector({ node, rule, source, target, inbounds, outbounds, wo
         <button className="icon-button" disabled={working || index === rules.length - 1} onClick={() => onMoveRule(index, index + 1)} aria-label={text('下移')}><Redo2 className="h-3 w-3" /></button>
       </div>)}
     </div> : null}
-    {node.data.kind === 'missing-inbound' || node.data.kind === 'missing-outbound' || node.data.kind === 'missing-client' ? <div className="topology-inspector-note">{text('请到对应资源页面修复缺失引用。')}</div> : null}
+    {nodeTab === 'diagnostics' ? <section className="topology-overview-section"><h3>{text('诊断信息')}</h3>{node.data.missing || node.data.invalid ? <div className="topology-inspector-note">{text(node.data.missing ? '请到对应资源页面修复缺失引用。' : '资源与当前 Core 能力不兼容。')}</div> : <p>{text('当前节点没有发现资源级异常。')}</p>}{affectedRules.length ? <>{affectedRules.slice(0, 8).map((item) => <button key={item.id} className="topology-diagnostic-item" onClick={() => onLocateRule(item.id)}><b>#{item.id} {item.domain || item.ip || item.protocol || text('全部流量')}</b><span>{item.outbound_tag || item.inbound_tag || text('关联路由')}</span></button>)}{affectedRules.length > 8 ? <p>{text('还有')} {affectedRules.length - 8} {text('条路由')}</p> : null}</> : <p>{text('当前节点没有关联路由。')}</p>}</section> : null}
   </aside>;
 }
 
@@ -776,6 +1635,44 @@ function routingSourceFromNode(node: Node<TopologyNodeData>, inbounds: Inbound[]
     return inbound && client ? { inbound, inboundId: inbound.id, inboundTag: generatedInboundTag(inbound), clientId: client.id, clientEmail: client.email } : null;
   }
   return null;
+}
+
+function topologyNodeCore(node: Node<TopologyNodeData>, inbounds: Inbound[], outbounds: Outbound[]) {
+  if (node.data.kind === 'inbound' && node.data.inboundId) {
+    const inbound = inbounds.find((item) => item.id === node.data.inboundId);
+    return inbound ? inboundCore(inbound) : '';
+  }
+  if (node.data.kind === 'client' && node.data.inboundId) {
+    const inbound = inbounds.find((item) => item.id === node.data.inboundId);
+    return inbound ? inboundCore(inbound) : '';
+  }
+  if (node.data.kind === 'outbound' && node.data.outboundId) {
+    const outbound = outbounds.find((item) => item.id === node.data.outboundId);
+    if (!outbound) return '';
+    const cores = outboundSupportedCores(outbound);
+    return cores.length === 1 ? cores[0] : 'mixed';
+  }
+  return '';
+}
+
+function isFirstCollapsedRule(ruleId: number, groups: Array<{ name: string; rules: RoutingRule[] }>, collapsed: Set<string>) {
+  return groups.some((group) => collapsed.has(group.name) && group.rules[0]?.id === ruleId);
+}
+
+function topologyNodeSupportsCore(node: Node<TopologyNodeData>, core: 'xray' | 'sing-box', inbounds: Inbound[], outbounds: Outbound[]) {
+  if (node.data.kind === 'inbound' && node.data.inboundId) {
+    const inbound = inbounds.find((item) => item.id === node.data.inboundId);
+    return inbound ? inboundCore(inbound) === core : false;
+  }
+  if (node.data.kind === 'client' && node.data.inboundId) {
+    const inbound = inbounds.find((item) => item.id === node.data.inboundId);
+    return inbound ? inboundCore(inbound) === core : false;
+  }
+  if (node.data.kind === 'outbound' && node.data.outboundId) {
+    const outbound = outbounds.find((item) => item.id === node.data.outboundId);
+    return outbound ? outboundSupportedCores(outbound).includes(core) : false;
+  }
+  return false;
 }
 
 function routeSourceFields(source: NonNullable<ReturnType<typeof routingSourceFromNode>>) {
@@ -816,6 +1713,11 @@ function topologyStorageKey(kind: string) {
   return panel ? key + ':' + panel : key;
 }
 
+function isEditableTarget(target: EventTarget | null) {
+  const element = target as HTMLElement | null;
+  return !!element && (element.tagName === 'INPUT' || element.tagName === 'TEXTAREA' || element.tagName === 'SELECT' || element.isContentEditable);
+}
+
 function readRouteTemplates(): RouteTemplate[] {
   try {
     const value = JSON.parse(window.localStorage.getItem(topologyStorageKey('route-templates')) || '[]');
@@ -834,9 +1736,101 @@ function writeRouteTemplates(templates: RouteTemplate[]) {
   }
 }
 
+function readCanvasGroups(): CanvasGroup[] {
+  try {
+    const value = JSON.parse(window.localStorage.getItem(topologyStorageKey('canvas-groups')) || '[]');
+    return Array.isArray(value) ? value.filter((item) => item && typeof item.id === 'string' && Array.isArray(item.nodeIds)) : [];
+  } catch { return []; }
+}
+
+function writeCanvasGroups(groups: CanvasGroup[]) {
+  try { window.localStorage.setItem(topologyStorageKey('canvas-groups'), JSON.stringify(groups)); } catch { /* local view persistence is best effort */ }
+}
+
+function readViewSnapshots(): CanvasViewSnapshot[] {
+  try {
+    const value = JSON.parse(window.localStorage.getItem(topologyStorageKey('view-snapshots')) || '[]');
+    return Array.isArray(value) ? value.filter((item) => item && typeof item.name === 'string' && item.positions) : [];
+  } catch { return []; }
+}
+
+function writeViewSnapshots(snapshots: CanvasViewSnapshot[]) {
+  try { window.localStorage.setItem(topologyStorageKey('view-snapshots'), JSON.stringify(snapshots)); } catch { /* local view persistence is best effort */ }
+}
+
+function readLockedNodeIds(): string[] {
+  try {
+    const value = JSON.parse(window.localStorage.getItem(topologyStorageKey('locked-nodes')) || '[]');
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+  } catch { return []; }
+}
+
+function writeLockedNodeIds(ids: string[]) {
+  try { window.localStorage.setItem(topologyStorageKey('locked-nodes'), JSON.stringify(ids)); } catch { /* local view persistence is best effort */ }
+}
+
+function readCollapsedRouteGroups(): string[] {
+  try {
+    const value = JSON.parse(window.localStorage.getItem(topologyStorageKey('collapsed-route-groups')) || '[]');
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+  } catch { return []; }
+}
+
+function writeCollapsedRouteGroups(groups: string[]) {
+  try { window.localStorage.setItem(topologyStorageKey('collapsed-route-groups'), JSON.stringify(groups)); } catch { /* local view persistence is best effort */ }
+}
+
+function readSceneTemplates(): SceneTemplate[] {
+  try {
+    const value = JSON.parse(window.localStorage.getItem(topologyStorageKey('scene-templates')) || '[]');
+    return Array.isArray(value) ? value.filter((item) => item && typeof item.name === 'string' && Array.isArray(item.rules)) : [];
+  } catch { return []; }
+}
+
+function writeSceneTemplates(templates: SceneTemplate[]) {
+  try { window.localStorage.setItem(topologyStorageKey('scene-templates'), JSON.stringify(templates)); } catch { /* local view persistence is best effort */ }
+}
+
+function readStrategyDraft(): StrategyDraft {
+  try {
+    const value = JSON.parse(window.localStorage.getItem(topologyStorageKey('strategy-draft')) || '{}');
+    return { name: typeof value.name === 'string' ? value.name : '默认出口策略', mode: value.mode === 'fallback' || value.mode === 'load-balance' ? value.mode : 'selector', outboundIds: Array.isArray(value.outboundIds) ? value.outboundIds.filter((id: unknown): id is number => typeof id === 'number') : [], selectedId: typeof value.selectedId === 'number' ? value.selectedId : undefined, health: Array.isArray(value.health) ? value.health : [] };
+  } catch { return { name: '默认出口策略', mode: 'selector', outboundIds: [], health: [] }; }
+}
+
+function writeStrategyDraft(strategy: StrategyDraft) {
+  try { window.localStorage.setItem(topologyStorageKey('strategy-draft'), JSON.stringify(strategy)); } catch { /* local strategy persistence is best effort */ }
+}
+
+function readLayoutDensity(): LayoutDensity {
+  try {
+    const value = window.localStorage.getItem(topologyStorageKey('layout-density'));
+    return value === 'compact' || value === 'spacious' ? value : 'comfortable';
+  } catch {
+    return 'comfortable';
+  }
+}
+
+function writeLayoutDensity(density: LayoutDensity) {
+  try { window.localStorage.setItem(topologyStorageKey('layout-density'), density); } catch { /* local view persistence is best effort */ }
+}
+
 export function topologyRateLabel(sample: TrafficV2Realtime | undefined, text: (value: string) => string, unavailable = false) {
   if (unavailable) return trafficStatusLabel('unavailable', text);
   return sample?.status === 'ok' ? realtimeRateLabel(sample.rate_up, sample.rate_down) : trafficStatusLabel(sample?.status, text);
+}
+
+export function topologyNodeHasActivity(node: Node<TopologyNodeData>, nodes: Array<Node<TopologyNodeData>>, edges: Array<Edge<TopologyEdgeData>>) {
+  if (node.data.kind === 'inbound' || node.data.kind === 'client') {
+    return node.data.realtime?.status === 'ok' && Number(node.data.realtime.rate_total || 0) > 0;
+  }
+  if (node.data.kind !== 'outbound') return false;
+  const nodeById = new Map(nodes.map((item) => [item.id, item]));
+  return edges.some((edge) => {
+    if (edge.target !== node.id || edge.data?.enabled === false || edge.data?.kind === 'client-inherits') return false;
+    const source = nodeById.get(edge.source);
+    return !!source && (source.data.kind === 'inbound' || source.data.kind === 'client') && source.data.realtime?.status === 'ok' && Number(source.data.realtime.rate_total || 0) > 0;
+  });
 }
 
 export function ruleMatchesSource(rule: RoutingRule, source: NonNullable<ReturnType<typeof routingSourceFromNode>>) {
@@ -859,6 +1853,10 @@ function readNodePositions(key: string): Record<string, { x: number; y: number }
   }
 }
 
+function writeNodePositionMap(key: string, positions: Record<string, { x: number; y: number }>) {
+  try { window.localStorage.setItem(key, JSON.stringify(positions)); } catch { /* local view persistence is best effort */ }
+}
+
 function TopologyNode({ data, isConnectable }: NodeProps<Node<TopologyNodeData>>) {
   const { text } = useI18n();
   const Icon = data.kind === 'inbound' ? Shield : data.kind === 'client' ? Users : data.kind === 'missing-inbound' || data.kind === 'missing-client' || data.kind === 'missing-outbound' ? AlertTriangle : Boxes;
@@ -869,10 +1867,15 @@ function TopologyNode({ data, isConnectable }: NodeProps<Node<TopologyNodeData>>
       <div className="topology-node-header">
         <div className="topology-node-icon"><Icon className="h-4 w-4" /></div>
         <div className="min-w-0 flex-1">
-          <div className="topology-node-title">{data.title}</div>
+          <div className="topology-node-title" title={data.title}>{data.title}</div>
           {data.subtitle ? <div className="topology-node-subtitle">{data.subtitle}</div> : null}
         </div>
         <StatusBadge enabled={data.enabled}>{data.missing ? text('缺失') : undefined}</StatusBadge>
+        {data.quickActions ? <div className="topology-node-quick-actions" onClick={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()}>
+          <button type="button" title={text('编辑')} aria-label={text('编辑')} onClick={() => data.quickActions?.onEdit?.()}><Edit2 className="h-3 w-3" /></button>
+          {data.quickActions.onCreateRoute ? <button type="button" title={text('创建路由')} aria-label={text('创建路由')} onClick={() => data.quickActions?.onCreateRoute?.()}><ArrowRight className="h-3 w-3" /></button> : null}
+          <button type="button" title={text('复制')} aria-label={text('复制')} onClick={() => data.quickActions?.onCopy?.()}><Copy className="h-3 w-3" /></button>
+        </div> : null}
       </div>
       <div className="topology-node-meta">
         {data.meta.slice(0, 2).map((item) => (
@@ -902,30 +1905,38 @@ function RevisionHistory({ revisions, loading, error, text }: { revisions: Confi
     {error ? <div className="topology-inspector-note">{text('配置历史读取失败')}</div> : null}
     {!loading && !error && !revisions.length ? <div className="topology-inspector-note">{text('暂无配置修订记录')}</div> : null}
     {revisions.slice(0, 6).map((revision) => <button key={revision.id} className={clsx('topology-revision-item', selected === revision.id && 'is-selected')} onClick={() => setSelected(selected === revision.id ? null : revision.id)}><b>#{revision.id}</b><span>{revision.reason || revision.source}</span><small>{revision.status} · {revision.created_at}</small></button>)}
-    {current ? <div className="topology-revision-diff"><strong>{text('与上一版本对比')}</strong>{(current.cores || []).map((core) => {
-      const before = previous?.cores?.find((item) => item.core === core.core);
-      const comparable = !!before?.generated_hash && !!core.generated_hash;
-      const changed = comparable && before.generated_hash !== core.generated_hash;
-      return <div key={core.core}><b>{core.core}</b><span>{text(changed ? '配置哈希已变化' : comparable ? '配置哈希未变化' : '没有可比较的前序版本')}</span><small>{core.apply_status} · {core.verify_status}</small></div>;
-    })}</div> : null}
+    {current ? <div className="topology-revision-diff"><strong>{text('与上一版本对比')}</strong>{revisionDiffSummary(current, previous).map((item) => <div key={item.core} className={item.changed === true ? 'is-changed' : item.changed === false ? 'is-unchanged' : 'is-unavailable'}><b>{item.core}</b><span>{text(item.label)}</span><small>{item.applyStatus} · {item.verifyStatus}</small></div>)}</div> : null}
   </Card>;
+}
+
+export function revisionDiffSummary(current: ConfigRevision, previous?: ConfigRevision) {
+  return (current.cores || []).map((core) => {
+    const before = previous?.cores?.find((item) => item.core === core.core);
+    const comparable = !!before?.generated_hash && !!core.generated_hash;
+    return { core: core.core, changed: comparable ? before!.generated_hash !== core.generated_hash : undefined, label: comparable ? before!.generated_hash !== core.generated_hash ? '配置哈希已变化' : '配置哈希未变化' : '没有可比较的前序版本', applyStatus: core.apply_status, verifyStatus: core.verify_status };
+  });
 }
 
 export function shouldUseLightweightLayout(nodes: Array<Node<TopologyNodeData>>, edges: Array<Edge<TopologyEdgeData>>) {
   return nodes.length <= lightweightLayoutNodeLimit && edges.length <= lightweightLayoutEdgeLimit;
 }
 
-export function applyLightweightLayout(nodes: Array<Node<TopologyNodeData>>, edges: Array<Edge<TopologyEdgeData>>) {
+export function applyLightweightLayout(nodes: Array<Node<TopologyNodeData>>, edges: Array<Edge<TopologyEdgeData>>, density: LayoutDensity = 'comfortable') {
+  const spacing = density === 'compact'
+    ? { inboundX: 0, clientX: 300, outboundX: 600, gap: 18 }
+    : density === 'spacious'
+      ? { inboundX: 0, clientX: 460, outboundX: 940, gap: 54 }
+      : { inboundX: 0, clientX: 380, outboundX: 760, gap: 34 };
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const inboundIds = nodes.filter((node) => node.data.kind === 'inbound' || node.data.kind === 'missing-inbound').map((node) => node.id);
   const clientIds = nodes.filter((node) => node.data.kind === 'client' || node.data.kind === 'missing-client').map((node) => node.id);
   const outboundIds = nodes.filter((node) => node.data.kind === 'outbound' || node.data.kind === 'missing-outbound').map((node) => node.id);
   const positioned = new Map<string, { x: number; y: number }>();
-  placeColumn(orderByConnectivity(inboundIds, edges), 0, positioned, byId);
-  placeColumn(orderByConnectivity(clientIds, edges), 380, positioned, byId);
-  placeColumn(orderByConnectivity(outboundIds, edges), 760, positioned, byId);
+  placeColumn(orderByConnectivity(inboundIds, edges), spacing.inboundX, positioned, byId, spacing.gap);
+  placeColumn(orderByConnectivity(clientIds, edges), spacing.clientX, positioned, byId, spacing.gap);
+  placeColumn(orderByConnectivity(outboundIds, edges), spacing.outboundX, positioned, byId, spacing.gap);
   const remaining = nodes.filter((node) => !positioned.has(node.id)).map((node) => node.id);
-  placeColumn(remaining, clientIds.length ? 380 : 0, positioned, byId);
+  placeColumn(remaining, clientIds.length ? spacing.clientX : spacing.inboundX, positioned, byId, spacing.gap);
   return nodes.map((node) => ({ ...node, position: positioned.get(node.id) || node.position }));
 }
 
@@ -957,8 +1968,7 @@ function orderByConnectivity(ids: string[], edges: Array<Edge<TopologyEdgeData>>
   return [...ids].sort((a, b) => (score.get(b) || 0) - (score.get(a) || 0) || a.localeCompare(b));
 }
 
-function placeColumn(ids: string[], x: number, positioned: Map<string, { x: number; y: number }>, byId: Map<string, Node<TopologyNodeData>>) {
-  const gap = 34;
+function placeColumn(ids: string[], x: number, positioned: Map<string, { x: number; y: number }>, byId: Map<string, Node<TopologyNodeData>>, gap: number) {
   let y = 0;
   for (const id of ids) {
     const node = byId.get(id);
@@ -977,6 +1987,12 @@ function withEdgeDefaults(edge: Edge<TopologyEdgeData>): Edge<TopologyEdgeData> 
   const stroke = pendingEdge ? '#d97706' : missingEdge ? '#dc2626' : defaultEdge ? '#64748b' : enabledEdge ? '#0f766e' : '#64748b';
   return {
     ...edge,
+    type: edge.type || 'smoothstep',
+    labelShowBg: edge.label ? true : edge.labelShowBg,
+    labelBgPadding: edge.label ? [6, 3] : edge.labelBgPadding,
+    labelBgBorderRadius: edge.label ? 5 : edge.labelBgBorderRadius,
+    labelBgStyle: edge.label ? { fill: 'rgb(var(--surface))', fillOpacity: 0.94, stroke: 'rgb(var(--line))', strokeWidth: 1 } : edge.labelBgStyle,
+    labelStyle: edge.label ? { fill: 'rgb(var(--muted))', fontSize: 10, fontWeight: 650 } : edge.labelStyle,
     style: {
       ...edge.style,
       stroke,
@@ -1010,6 +2026,20 @@ function topologyStats(nodes: Array<Node<TopologyNodeData>>, edges: Array<Edge<T
     missingOutbounds: nodes.filter((node) => node.data.kind === 'missing-outbound').length,
     routingEdges: edges.filter((edge) => edge.data?.kind === 'routing' || edge.data?.kind === 'all-inbounds-routing' || edge.data?.kind === 'client-routing').length,
     disabledRoutes: edges.filter((edge) => (edge.data?.kind === 'routing' || edge.data?.kind === 'all-inbounds-routing' || edge.data?.kind === 'client-routing') && !edge.data.enabled).length,
+  };
+}
+
+export function clampContextMenuPosition(
+  x: number,
+  y: number,
+  viewportWidth = typeof window === 'undefined' ? 0 : window.innerWidth,
+  viewportHeight = typeof window === 'undefined' ? 0 : window.innerHeight,
+) {
+  const inset = 8;
+  if (!viewportWidth || !viewportHeight) return { x, y };
+  return {
+    x: Math.max(inset, Math.min(x, viewportWidth - contextMenuWidth - inset)),
+    y: Math.max(inset, Math.min(y, viewportHeight - contextMenuHeight - inset)),
   };
 }
 
