@@ -5940,6 +5940,15 @@ func TestXrayApplyAPIDefaultSingboxApplierReportsNotInstalled(t *testing.T) {
 
 	assertAcceptedApplyResponse(t, response, "xray")
 	waitForCondition(t, 2*time.Second, func() bool { return controller.applyCalls.Load() == 1 })
+	// The apply job runs asynchronously and reads the package-level
+	// singbox.DefaultBinaryPath. Wait for it to reach a terminal state before
+	// the deferred restore writes that global, otherwise -race flags it.
+	waitForCondition(t, 5*time.Second, func() bool {
+		status := httptest.NewRecorder()
+		router.ServeHTTP(status, httptest.NewRequest(http.MethodGet, "/api/xray/status", nil))
+		body := status.Body.String()
+		return strings.Contains(body, `"status":"succeeded"`) || strings.Contains(body, `"status":"failed"`)
+	})
 }
 
 func TestSingboxStatusAPIReturnsManagedAndConfigPath(t *testing.T) {
