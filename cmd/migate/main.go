@@ -32,7 +32,7 @@ import (
 )
 
 // Version is overridden by release builds via ldflags.
-var Version = "v1.6.4"
+var Version = "v1.6.5"
 
 var defaultPanelConfigPath = paths.PanelConfig
 var routerOptionsFromConfigHook func([]web.Option) []web.Option
