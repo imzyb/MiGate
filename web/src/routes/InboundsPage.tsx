@@ -1344,6 +1344,19 @@ export function clientFormValues(inbound: Inbound, client?: Client): ClientValue
   };
 }
 
+export function clientCopyFormValues(inbound: Inbound, client: Client): ClientValues {
+  const existing = clientFormValues(inbound, client);
+  const generated = clientFormValues(inbound);
+  return {
+    ...generated,
+    email: (client.email || '') + ' 副本',
+    enabled: client.enabled ?? true,
+    traffic_limit_gb: existing.traffic_limit_gb,
+    expiry_mode: existing.expiry_mode,
+    expiry_date: existing.expiry_date,
+  };
+}
+
 export function defaultClientName(inboundRemark?: string) {
   const remark = String(inboundRemark || '').trim();
   return remark ? `${remark} 首个客户端` : '首个客户端';

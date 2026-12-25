@@ -385,7 +385,7 @@ function SubscriptionModal({ subscription, onClose, onSaved, onNeedsRefresh }: {
   );
 }
 
-function OutboundModal({ outbound, capabilities, sourceSubscription, onClose, onSaved }: { outbound: Outbound | null; capabilities: OutboundCapability[]; sourceSubscription?: OutboundSubscription; onClose: () => void; onSaved: () => void }) {
+export function OutboundModal({ outbound, capabilities, sourceSubscription, onClose, onSaved }: { outbound: Outbound | null; capabilities: OutboundCapability[]; sourceSubscription?: OutboundSubscription; onClose: () => void; onSaved: () => void }) {
   const { showToast } = useToast();
   const { text } = useI18n();
   const form = useForm<InputValues, unknown, Values>({
@@ -825,7 +825,7 @@ function ProxyPoolModal({ open, onClose, onImported }: { open: boolean; onClose:
   );
 }
 
-function OutboundImportModal({ capabilities, onClose, onImported }: { capabilities: OutboundCapability[]; onClose: () => void; onImported: () => void }) {
+export function OutboundImportModal({ capabilities, onClose, onImported }: { capabilities: OutboundCapability[]; onClose: () => void; onImported: () => void }) {
   const { showToast } = useToast();
   const { text } = useI18n();
   const [value, setValue] = useState('');

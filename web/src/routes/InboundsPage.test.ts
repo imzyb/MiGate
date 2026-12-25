@@ -14,6 +14,7 @@ import {
   applyInboundCapabilitiesFromAPI,
   applyInboundTemplate,
   buildClientPayload,
+  clientCopyFormValues,
   buildFullInboundPayload,
   bytesToGB,
   clientFormValues,
@@ -1236,6 +1237,25 @@ function selectByValue(value: string) {
 }
 
 describe('client form helpers', () => {
+  it('copies client limits and expiry while generating fresh credentials', () => {
+    const inbound = createDefaultInbound();
+    const source = {
+      id: 7,
+      inbound_id: inbound.id,
+      email: 'alice',
+      uuid: '11111111-1111-4111-8111-111111111111',
+      enabled: false,
+      traffic_limit: 5 * 1024 ** 3,
+      expiry_at: Math.floor(new Date('2030-01-01T23:59:59').getTime() / 1000),
+    };
+    const copied = clientCopyFormValues(inbound, source);
+    expect(copied.email).toBe('alice 副本');
+    expect(copied.enabled).toBe(false);
+    expect(copied.traffic_limit_gb).toBe(5);
+    expect(copied.expiry_mode).toBe('custom');
+    expect(copied.uuid).not.toBe(source.uuid);
+  });
+
   it('converts traffic limits between GB and bytes', () => {
     expect(gbToBytes(1)).toBe(1073741824);
     expect(gbToBytes(1.5)).toBe(1610612736);

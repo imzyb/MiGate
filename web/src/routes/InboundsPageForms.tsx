@@ -20,6 +20,7 @@ import {
   buildClientPayload,
   buildFullInboundPayload,
   clientFormValues,
+  clientCopyFormValues,
   defaultClientName,
   enabledInboundAdvancedFields,
   generatedClientCredentialValues,
@@ -765,18 +766,18 @@ export function createdApplyState(response: unknown, warning: string, text: (val
   return warning ? { label: text('需要检查'), className: 'status-off' } : { label: '配置已应用', className: 'status-on' };
 }
 
-export function ClientModal({ inbound, client, onClose, onSaved }: { inbound: Inbound | null; client?: Client; onClose: () => void; onSaved: () => void }) {
+export function ClientModal({ inbound, client, copyFrom, onClose, onSaved }: { inbound: Inbound | null; client?: Client; copyFrom?: Client; onClose: () => void; onSaved: () => void }) {
   const { showToast } = useToast();
   const { text } = useI18n();
   const [credentialOpen, setCredentialOpen] = useState(false);
   const form = useForm<ClientInput, unknown, ClientValues>({
     resolver: zodResolver(clientSchema),
-    defaultValues: inbound ? clientFormValues(inbound, client) : undefined,
+    defaultValues: inbound ? copyFrom ? clientCopyFormValues(inbound, copyFrom) : clientFormValues(inbound, client) : undefined,
   });
-  const clientOpenKey = inbound ? `${inbound.id}:${inbound.protocol}:${client?.id || 'new'}` : '';
+  const clientOpenKey = inbound ? [inbound.id, inbound.protocol, client?.id || (copyFrom ? 'copy' : 'new')].join(':') : '';
   useEffect(() => {
     if (!inbound) return;
-    form.reset(clientFormValues(inbound, client));
+    form.reset(copyFrom ? clientCopyFormValues(inbound, copyFrom) : clientFormValues(inbound, client));
     setCredentialOpen(false);
   }, [clientOpenKey, form]);
   const regenerateCredential = () => {
@@ -810,7 +811,7 @@ export function ClientModal({ inbound, client, onClose, onSaved }: { inbound: In
   return (
     <Modal
       open={!!inbound}
-      title={text(client ? '编辑客户端' : '新增客户端')}
+      title={text(client ? '编辑客户端' : copyFrom ? '复制客户端' : '新增客户端')}
       onClose={close}
       footer={
         <>

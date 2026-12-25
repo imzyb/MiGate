@@ -23,6 +23,11 @@ export type TopologyNodeData = {
   realtime?: TrafficV2Realtime;
   trafficUnavailable?: boolean;
   meta: Array<{ label: string; value: string }>;
+  quickActions?: {
+    onEdit?: () => void;
+    onCreateRoute?: () => void;
+    onCopy?: () => void;
+  };
 };
 
 export type TopologyEdgeData = {
